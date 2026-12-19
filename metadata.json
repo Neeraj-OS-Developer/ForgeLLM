@@ -1,0 +1,6 @@
+{
+  "name": "ForgeLLM",
+  "description": "On-device GGUF AI inference engine powered by llama.cpp with mmap smart loading, quantized KV cache, Flash Attention, Vulkan offload, live RAM guard, and local Room chat history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

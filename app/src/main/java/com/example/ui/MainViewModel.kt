@@ -1,0 +1,601 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.AppContainer
+import com.example.data.local.ConversationEntity
+import com.example.data.local.MessageEntity
+import com.example.data.local.ModelEntity
+import com.example.data.local.PromptTemplateEntity
+import com.example.data.model.AppScreen
+import com.example.data.model.EngineConfig
+import com.example.data.model.HardwareProfile
+import com.example.data.model.ImportProgress
+import com.example.data.model.KvCacheType
+import com.example.data.model.RamTelemetry
+import com.example.data.model.StorageSummary
+import com.example.engine.StreamEvent
+import com.example.service.InferenceService
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class EngineStatus(
+    val isNativeAvailable: Boolean = false,
+    val nativeUnavailableReason: String? = null,
+    val backendInfo: String = "NDK Pending",
+    val activeModel: ModelEntity? = null,
+    val isLoadingModel: Boolean = false,
+    val isGenerating: Boolean = false,
+    val tokensPerSec: Double = 0.0,
+    val contextUsed: Int = 0,
+    val contextSize: Int = 2048,
+    val warningMessage: String? = null
+) {
+    val contextUsagePercent: Int
+        get() = if (contextSize > 0) ((contextUsed * 100f) / contextSize).toInt().coerceIn(0, 100) else 0
+}
+
+data class BannerMessage(
+    val text: String,
+    val isError: Boolean = false,
+    val id: Long = System.currentTimeMillis()
+)
+
+class MainViewModel(
+    application: Application,
+    private val container: AppContainer
+) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val llamaBridge = container.llamaBridge
+    private val memoryGuard = container.memoryGuard
+    private val storageManager = container.storageManager
+    private val chatRepo = container.chatRepository
+    private val modelRepo = container.modelRepository
+    private val promptTemplateRepo = container.promptTemplateRepository
+    private val settingsRepo = container.settingsRepository
+
+    val hardwareProfile: HardwareProfile = container.initialHardwareProfile
+    val engineConfig: StateFlow<EngineConfig> = settingsRepo.config
+    val ramTelemetry: StateFlow<RamTelemetry> = memoryGuard.telemetry
+
+    private val _currentScreen = MutableStateFlow(AppScreen.CHAT)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow<Long?>(null)
+    val activeConversationId: StateFlow<Long?> = _activeConversationId.asStateFlow()
+
+    val conversations: StateFlow<List<ConversationEntity>> = chatRepo.conversations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeMessages: StateFlow<List<MessageEntity>> = _activeConversationId
+        .flatMapLatest { convId ->
+            if (convId == null) flowOf(emptyList()) else chatRepo.observeMessages(convId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val models: StateFlow<List<ModelEntity>> = modelRepo.models
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val promptTemplates: StateFlow<List<PromptTemplateEntity>> = promptTemplateRepo.templates
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _storageSummary = MutableStateFlow(storageManager.getStorageSummary())
+    val storageSummary: StateFlow<StorageSummary> = _storageSummary.asStateFlow()
+
+    private val _importProgress = MutableStateFlow<ImportProgress>(ImportProgress.Idle)
+    val importProgress: StateFlow<ImportProgress> = _importProgress.asStateFlow()
+
+    private val _engineStatus = MutableStateFlow(
+        EngineStatus(
+            isNativeAvailable = llamaBridge.isNativeAvailable,
+            nativeUnavailableReason = llamaBridge.loadFailureReason,
+            backendInfo = llamaBridge.getBackendInfo(),
+            contextSize = settingsRepo.config.value.contextSize
+        )
+    )
+    val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
+
+    private val _bannerMessage = MutableStateFlow<BannerMessage?>(null)
+    val bannerMessage: StateFlow<BannerMessage?> = _bannerMessage.asStateFlow()
+
+    private var importJob: Job? = null
+    private var generationJob: Job? = null
+
+    init {
+        memoryGuard.setCriticalMarginMb(engineConfig.value.criticalRamMarginMb)
+        memoryGuard.startMonitoring(viewModelScope, intervalMs = 1000L)
+        refreshStorage()
+        viewModelScope.launch {
+            promptTemplateRepo.ensureSeeded()
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _currentScreen.value = screen
+        if (screen == AppScreen.MODELS) {
+            refreshStorage()
+        }
+    }
+
+    fun dismissBanner() {
+        _bannerMessage.value = null
+    }
+
+    private fun showBanner(text: String, isError: Boolean = false) {
+        _bannerMessage.value = BannerMessage(text = text, isError = isError)
+    }
+
+    fun refreshStorage() {
+        _storageSummary.value = storageManager.getStorageSummary()
+    }
+
+    // --- SAF Model Import ---
+
+    fun importModelFromUri(uri: Uri) {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            storageManager.importFromSafUri(uri) { imported ->
+                modelRepo.saveImportedModel(imported.file, imported.metadata)
+            }.collect { progress ->
+                _importProgress.value = progress
+                when (progress) {
+                    is ImportProgress.Done -> {
+                        refreshStorage()
+                        showBanner("Imported ${progress.modelName}")
+                    }
+                    is ImportProgress.Failed -> {
+                        showBanner(progress.error, isError = true)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun cancelImport() {
+        importJob?.cancel()
+        importJob = null
+        _importProgress.value = ImportProgress.Idle
+        refreshStorage()
+        showBanner("Model import cancelled.")
+    }
+
+    fun clearImportProgress() {
+        _importProgress.value = ImportProgress.Idle
+    }
+
+    // --- Model Lifecycle ---
+
+    fun loadModel(model: ModelEntity) {
+        if (_engineStatus.value.isLoadingModel) return
+        val cfg = engineConfig.value
+
+        // Pre-flight RAM safety check
+        val ram = memoryGuard.refreshNow()
+        val estMb = model.estimatedRamMb(cfg.contextSize, cfg.kvCacheType)
+        if (!llamaBridge.isNativeAvailable) {
+            _engineStatus.update {
+                it.copy(
+                    warningMessage = llamaBridge.loadFailureReason
+                )
+            }
+            showBanner(
+                "Native llama.cpp library missing in this preview build. Build via GitHub Actions for arm64-v8a.",
+                isError = true
+            )
+            return
+        }
+
+        if (estMb > ram.freeMb + 256L) {
+            showBanner(
+                "Low RAM warning: ${model.displayName} needs ~${estMb} MB, free RAM is ${ram.freeMb} MB. Using mmap + Q4_0 KV cache recommended.",
+                isError = true
+            )
+        }
+
+        viewModelScope.launch {
+            _engineStatus.update { it.copy(isLoadingModel = true, warningMessage = null) }
+            InferenceService.updateStatus(
+                appContext,
+                "Loading ${model.displayName}",
+                "Smart mmap active · ${cfg.kvCacheType.label} KV · ${cfg.contextSize} ctx",
+                showStop = false
+            )
+
+            val result = llamaBridge.loadModel(model.filePath, cfg)
+            result.onSuccess { backend ->
+                _engineStatus.update {
+                    it.copy(
+                        activeModel = model,
+                        isLoadingModel = false,
+                        backendInfo = backend,
+                        contextUsed = 0,
+                        contextSize = cfg.contextSize,
+                        tokensPerSec = 0.0,
+                        warningMessage = null
+                    )
+                }
+                InferenceService.updateStatus(
+                    appContext,
+                    "${model.displayName} Loaded",
+                    "$backend · ${cfg.kvCacheType.label} KV · Ready",
+                    showStop = false
+                )
+                showBanner("Loaded ${model.displayName} via mmap")
+            }.onFailure { err ->
+                _engineStatus.update {
+                    it.copy(
+                        isLoadingModel = false,
+                        warningMessage = err.message
+                    )
+                }
+                InferenceService.stop(appContext)
+                showBanner(err.message ?: "Failed to load model.", isError = true)
+            }
+        }
+    }
+
+    fun unloadModel() {
+        generationJob?.cancel()
+        viewModelScope.launch {
+            llamaBridge.unloadModel()
+            _engineStatus.update {
+                it.copy(
+                    activeModel = null,
+                    isGenerating = false,
+                    isLoadingModel = false,
+                    tokensPerSec = 0.0,
+                    contextUsed = 0
+                )
+            }
+            InferenceService.stop(appContext)
+            showBanner("Model unloaded · Native memory freed.")
+        }
+    }
+
+    fun deleteModel(model: ModelEntity) {
+        viewModelScope.launch {
+            if (_engineStatus.value.activeModel?.id == model.id) {
+                unloadModel()
+            }
+            val deleted = storageManager.deleteModelFile(model.filePath)
+            if (deleted) {
+                modelRepo.deleteModel(model.id)
+                refreshStorage()
+                showBanner("Deleted ${model.displayName}")
+            } else {
+                showBanner("Could not remove model file from disk.", isError = true)
+            }
+        }
+    }
+
+    // --- Conversations & Streaming Chat ---
+
+    fun startNewChat() {
+        generationJob?.cancel()
+        llamaBridge.abortGeneration()
+        viewModelScope.launch {
+            llamaBridge.clearKvCache()
+            _activeConversationId.value = null
+            _engineStatus.update {
+                it.copy(
+                    isGenerating = false,
+                    contextUsed = 0,
+                    tokensPerSec = 0.0,
+                    warningMessage = null
+                )
+            }
+        }
+    }
+
+    fun selectConversation(conversation: ConversationEntity) {
+        generationJob?.cancel()
+        llamaBridge.abortGeneration()
+        _activeConversationId.value = conversation.id
+        _currentScreen.value = AppScreen.CHAT
+        viewModelScope.launch {
+            llamaBridge.clearKvCache()
+            _engineStatus.update { it.copy(isGenerating = false, contextUsed = 0) }
+        }
+    }
+
+    fun deleteConversation(conversationId: Long) {
+        viewModelScope.launch {
+            chatRepo.deleteConversation(conversationId)
+            if (_activeConversationId.value == conversationId) {
+                _activeConversationId.value = null
+            }
+            showBanner("Conversation deleted.")
+        }
+    }
+
+    fun updateSystemPrompt(prompt: String) {
+        settingsRepo.update { it.copy(systemPrompt = prompt) }
+        showBanner("System prompt updated.")
+    }
+
+    fun savePromptTemplate(
+        id: Long?,
+        title: String,
+        badge: String,
+        prompt: String,
+        applyImmediately: Boolean = false
+    ) {
+        viewModelScope.launch {
+            promptTemplateRepo.saveTemplate(
+                id = id,
+                title = title,
+                badge = badge,
+                prompt = prompt
+            )
+            if (applyImmediately && prompt.isNotBlank()) {
+                settingsRepo.update { it.copy(systemPrompt = prompt.trim()) }
+            }
+            showBanner(if (id == null) "Saved prompt template \"$title\"" else "Updated \"$title\"")
+        }
+    }
+
+    fun applyPromptTemplate(template: PromptTemplateEntity) {
+        settingsRepo.update { it.copy(systemPrompt = template.prompt) }
+        showBanner("Applied \"${template.title}\" system prompt")
+    }
+
+    fun deletePromptTemplate(template: PromptTemplateEntity) {
+        viewModelScope.launch {
+            promptTemplateRepo.deleteTemplate(template.id)
+            showBanner("Deleted template \"${template.title}\"")
+        }
+    }
+
+    fun sendMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || _engineStatus.value.isGenerating) return
+
+        val cfg = engineConfig.value
+        val activeModel = _engineStatus.value.activeModel
+
+        viewModelScope.launch {
+            val isNewConv = _activeConversationId.value == null
+            val convId = _activeConversationId.value ?: chatRepo.createConversation(
+                title = text.replace("\n", " ").take(48),
+                modelName = activeModel?.displayName ?: "No model loaded",
+                systemPrompt = cfg.systemPrompt
+            ).also { _activeConversationId.value = it }
+
+            chatRepo.addMessage(convId, role = "user", content = text)
+
+            if (!llamaBridge.isNativeAvailable || activeModel == null) {
+                val notice = if (!llamaBridge.isNativeAvailable) {
+                    "Local inference requires the `arm64-v8a` `llama.cpp` native library (`libforgellm_jni.so`), which is not bundled in this non-NDK preview build.\n\n" +
+                        "To compile the full native APK with Vulkan GPU offload and `mmap` smart loading, push this repository to GitHub and run the included `.github/workflows/build-apk.yml` workflow."
+                } else {
+                    "No `.gguf` model is currently loaded. Open the **Models** tab, import a `.gguf` file via Storage Access Framework, and tap **Load** to begin on-device streaming inference."
+                }
+                chatRepo.addMessage(convId, role = "system_notice", content = notice)
+                return@launch
+            }
+
+            // Build prompt using standard ChatML template
+            val formattedPrompt = if (isNewConv) {
+                buildString {
+                    append("<|im_start|>system\n")
+                    append(cfg.systemPrompt.trim())
+                    append("<|im_end|>\n")
+                    append("<|im_start|>user\n")
+                    append(text)
+                    append("<|im_end|>\n<|im_start|>assistant\n")
+                }
+            } else {
+                "<|im_start|>user\n$text<|im_end|>\n<|im_start|>assistant\n"
+            }
+
+            // Pre-flight Memory Guard check
+            val criticalReason = memoryGuard.checkCriticalAbortReason()
+            if (criticalReason != null) {
+                chatRepo.addMessage(convId, role = "system_notice", content = criticalReason)
+                _engineStatus.update { it.copy(warningMessage = criticalReason) }
+                showBanner("Memory Guard blocked generation due to critical free RAM.", isError = true)
+                return@launch
+            }
+
+            val assistantMsgId = chatRepo.addMessage(convId, role = "assistant", content = "")
+            _engineStatus.update {
+                it.copy(
+                    isGenerating = true,
+                    tokensPerSec = 0.0,
+                    warningMessage = null
+                )
+            }
+            InferenceService.updateStatus(
+                appContext,
+                "Generating · ${activeModel.displayName}",
+                "Memory Guard active · Streaming tokens",
+                showStop = true
+            )
+
+            val buffer = StringBuilder()
+            var lastDbWriteMs = 0L
+
+            generationJob = launch {
+                llamaBridge.generateStream(
+                    formattedPrompt = formattedPrompt,
+                    config = cfg,
+                    isNewConversation = isNewConv,
+                    abortReasonProvider = { memoryGuard.checkCriticalAbortReason() }
+                ).collect { event ->
+                    when (event) {
+                        is StreamEvent.Token -> {
+                            buffer.append(event.text)
+                            _engineStatus.update {
+                                it.copy(
+                                    tokensPerSec = event.tokPerSec,
+                                    contextUsed = event.contextUsed,
+                                    contextSize = if (event.contextSize > 0) event.contextSize else it.contextSize
+                                )
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastDbWriteMs >= 65L) {
+                                lastDbWriteMs = now
+                                chatRepo.updateMessage(assistantMsgId, buffer.toString(), event.tokPerSec)
+                            }
+                        }
+                        is StreamEvent.Completed -> {
+                            chatRepo.updateMessage(assistantMsgId, buffer.toString().trimEnd(), event.tokPerSec)
+                            _engineStatus.update {
+                                it.copy(
+                                    isGenerating = false,
+                                    tokensPerSec = event.tokPerSec,
+                                    contextUsed = event.contextUsed
+                                )
+                            }
+                            InferenceService.updateStatus(
+                                appContext,
+                                "${activeModel.displayName} Loaded",
+                                "Idle · Last run ${"%.1f".format(event.tokPerSec)} t/s",
+                                showStop = false
+                            )
+                        }
+                        is StreamEvent.Aborted -> {
+                            val finalContent = buffer.toString().ifBlank { "_Generation stopped._" }
+                            chatRepo.updateMessage(assistantMsgId, finalContent, _engineStatus.value.tokensPerSec)
+                            _engineStatus.update {
+                                it.copy(
+                                    isGenerating = false,
+                                    warningMessage = event.reason
+                                )
+                            }
+                            showBanner(event.reason, isError = event.reason.contains("Memory Guard"))
+                            InferenceService.updateStatus(
+                                appContext,
+                                "${activeModel.displayName} Loaded",
+                                "Paused · Memory Guard active",
+                                showStop = false
+                            )
+                        }
+                        is StreamEvent.Error -> {
+                            chatRepo.updateMessage(
+                                assistantMsgId,
+                                if (buffer.isNotEmpty()) buffer.toString() else "Error: ${event.message}",
+                                0.0
+                            )
+                            _engineStatus.update {
+                                it.copy(
+                                    isGenerating = false,
+                                    warningMessage = event.message
+                                )
+                            }
+                            showBanner(event.message, isError = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopGeneration() {
+        llamaBridge.abortGeneration()
+        generationJob?.cancel()
+        generationJob = null
+        _engineStatus.update { it.copy(isGenerating = false) }
+        val activeModel = _engineStatus.value.activeModel
+        if (activeModel != null) {
+            InferenceService.updateStatus(
+                appContext,
+                "${activeModel.displayName} Loaded",
+                "Stopped by user · Ready",
+                showStop = false
+            )
+        }
+    }
+
+    // --- Engine Settings ---
+
+    fun updateContextSize(nCtx: Int) {
+        settingsRepo.update { it.copy(contextSize = nCtx.coerceIn(512, 8192)) }
+        _engineStatus.update { it.copy(contextSize = nCtx.coerceIn(512, 8192)) }
+    }
+
+    fun updateBatchSize(nBatch: Int) {
+        settingsRepo.update { it.copy(batchSize = nBatch.coerceIn(64, 1024)) }
+    }
+
+    fun updateCpuThreads(threads: Int) {
+        val maxCores = hardwareProfile.totalCpuCores
+        settingsRepo.update {
+            val safe = threads.coerceIn(1, maxCores)
+            it.copy(
+                cpuThreads = safe,
+                cpuThreadsBatch = it.cpuThreadsBatch.coerceAtLeast(safe)
+            )
+        }
+    }
+
+    fun updateGpuLayers(layers: Int) {
+        settingsRepo.update { it.copy(gpuLayers = layers.coerceIn(0, 64)) }
+    }
+
+    fun updateKvCacheType(type: KvCacheType) {
+        settingsRepo.update { it.copy(kvCacheType = type) }
+    }
+
+    fun updateFlashAttention(enabled: Boolean) {
+        settingsRepo.update { it.copy(flashAttention = enabled) }
+    }
+
+    fun updateTemperature(temp: Float) {
+        settingsRepo.update { it.copy(temperature = temp.coerceIn(0f, 2f)) }
+    }
+
+    fun updateTopP(topP: Float) {
+        settingsRepo.update { it.copy(topP = topP.coerceIn(0.05f, 1f)) }
+    }
+
+    fun updateTopK(topK: Int) {
+        settingsRepo.update { it.copy(topK = topK.coerceIn(1, 100)) }
+    }
+
+    fun updateCriticalRamMargin(marginMb: Int) {
+        val safe = marginMb.coerceIn(256, 2048)
+        settingsRepo.update { it.copy(criticalRamMarginMb = safe) }
+        memoryGuard.setCriticalMarginMb(safe)
+    }
+
+    fun resetToRecommendedSettings() {
+        settingsRepo.resetToRecommended(hardwareProfile)
+        val rec = hardwareProfile.recommendedConfig
+        memoryGuard.setCriticalMarginMb(rec.criticalRamMarginMb)
+        _engineStatus.update { it.copy(contextSize = rec.contextSize) }
+        showBanner("Applied ${hardwareProfile.profileTier} auto-recommended defaults.")
+    }
+
+    override fun onCleared() {
+        memoryGuard.stopMonitoring()
+        generationJob?.cancel()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val application: Application,
+        private val container: AppContainer
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(application, container) as T
+        }
+    }
+}
