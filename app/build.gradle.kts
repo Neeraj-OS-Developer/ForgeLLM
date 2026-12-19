@@ -14,6 +14,9 @@ val enableNativeBuild =
 val enableVulkan =
   providers.gradleProperty("enableVulkan").orNull?.toBoolean() ?: true
 
+val vkHeadersDir =
+  providers.gradleProperty("vkHeadersDir").orNull
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -36,7 +39,7 @@ android {
       externalNativeBuild {
         cmake {
           cppFlags += listOf("-std=c++17", "-O3", "-fexceptions", "-frtti")
-          arguments += listOf(
+          val cmakeArgs = mutableListOf(
             "-DCMAKE_BUILD_TYPE=Release",
             "-DANDROID_STL=c++_shared",
             "-DANDROID_PLATFORM=android-24",
@@ -49,6 +52,11 @@ android {
             "-DLLAMA_BUILD_SERVER=OFF",
             "-DLLAMA_BUILD_COMMON=ON"
           )
+          if (!vkHeadersDir.isNullOrBlank()) {
+            cmakeArgs += "-DANDROID_VK_HEADERS_DIR=$vkHeadersDir"
+            cmakeArgs += "-DVulkan_INCLUDE_DIR=$vkHeadersDir"
+          }
+          arguments += cmakeArgs
         }
       }
     }

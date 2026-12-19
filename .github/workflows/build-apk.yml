@@ -50,6 +50,26 @@ jobs:
             libvulkan-dev \
             python3
 
+      - name: Stage isolated Vulkan-Hpp headers for Android NDK
+        id: vk-headers
+        run: |
+          VK_HEADERS_DIR="$RUNNER_TEMP/vk-headers"
+          rm -rf "$VK_HEADERS_DIR"
+          mkdir -p "$VK_HEADERS_DIR"
+          if [ -d /usr/include/vulkan ]; then
+            cp -r /usr/include/vulkan "$VK_HEADERS_DIR/vulkan"
+          fi
+          if [ -d /usr/include/vk_video ]; then
+            cp -r /usr/include/vk_video "$VK_HEADERS_DIR/vk_video"
+          fi
+          if [ -f "$VK_HEADERS_DIR/vulkan/vulkan.hpp" ]; then
+            echo "Staged isolated Vulkan-Hpp headers at $VK_HEADERS_DIR"
+            echo "VK_HEADERS_DIR=$VK_HEADERS_DIR" >> "$GITHUB_ENV"
+          else
+            echo "Warning: vulkan/vulkan.hpp not found in /usr/include/vulkan; CMake will fall back to CPU-only backend."
+            echo "VK_HEADERS_DIR=" >> "$GITHUB_ENV"
+          fi
+
       - name: Cache llama.cpp source
         id: cache-llama
         uses: actions/cache@v4
@@ -142,6 +162,7 @@ jobs:
           ./gradlew :app:assembleRelease \
             -PenableNativeBuild=true \
             -PenableVulkan=${{ inputs.enable_vulkan || 'true' }} \
+            -PvkHeadersDir="${{ env.VK_HEADERS_DIR }}" \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
             --stacktrace
 

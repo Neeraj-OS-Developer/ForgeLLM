@@ -220,10 +220,9 @@ Java_com_example_engine_LlamaBridge_nativeLoadModel(
     // Release any previously loaded model/context first to prevent native RAM leaks
     free_engine_locked();
 
-    // STRICT smart mmap loading: keep weights on disk storage, page active weights on demand
+    // Smart mmap loading: llama_model_default_params() uses memory-mapping (mmap) without mlock
+    // by default on current llama.cpp (replacing the removed use_mmap / use_mlock struct fields).
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = true;
-    mparams.use_mlock = false;
     mparams.n_gpu_layers = std::max(0, static_cast<int>(n_gpu_layers));
 
     LOGI("Loading GGUF via mmap: %s (gpu_layers=%d)", model_path.c_str(), mparams.n_gpu_layers);
@@ -390,9 +389,11 @@ Java_com_example_engine_LlamaBridge_nativeGenerate(
     }
 
     // Build sampler chain (repeat penalty -> top_k -> top_p -> temp -> dist)
+    const llama_vocab* vocab = g_vocab ? g_vocab : llama_model_get_vocab(g_model);
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, repeat_penalty, 0.0f, 0.0f));
     if (top_k > 0) {
         llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
     }

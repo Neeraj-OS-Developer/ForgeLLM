@@ -32,17 +32,44 @@ set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# Hybrid CPU + Vulkan GPU offloading (falls back cleanly if Vulkan SDK isn't present)
+# Hybrid CPU + Vulkan GPU offloading
+# Android NDK sysroot omits vulkan/vulkan.hpp (Vulkan-Hpp C++ bindings).
+# Accept an isolated Vulkan headers directory via ANDROID_VK_HEADERS_DIR or Vulkan_INCLUDE_DIR
+# (never add /usr/include directly when cross-compiling for Android).
+set(FORGELLM_VK_HEADERS_DIR "")
+if(DEFINED ANDROID_VK_HEADERS_DIR AND EXISTS "${ANDROID_VK_HEADERS_DIR}/vulkan/vulkan.hpp")
+    set(FORGELLM_VK_HEADERS_DIR "${ANDROID_VK_HEADERS_DIR}")
+elseif(DEFINED Vulkan_INCLUDE_DIR AND EXISTS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan.hpp")
+    set(FORGELLM_VK_HEADERS_DIR "${Vulkan_INCLUDE_DIR}")
+endif()
+
 find_package(Vulkan QUIET)
+set(FORGELLM_ENABLE_VULKAN OFF)
 if(Vulkan_FOUND AND GGML_VULKAN)
-    message(STATUS "ForgeLLM: Enabling Vulkan GPU offload backend")
-    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+    if(ANDROID AND FORGELLM_VK_HEADERS_DIR STREQUAL "")
+        message(WARNING
+            "ForgeLLM: Android NDK sysroot is missing vulkan/vulkan.hpp and no isolated "
+            "ANDROID_VK_HEADERS_DIR was provided. Falling back to CPU-only ARM64 backend.")
+        set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+    else()
+        if(NOT FORGELLM_VK_HEADERS_DIR STREQUAL "")
+            message(STATUS "ForgeLLM: Using isolated Vulkan-Hpp headers from ${FORGELLM_VK_HEADERS_DIR}")
+            include_directories(SYSTEM "${FORGELLM_VK_HEADERS_DIR}")
+        endif()
+        message(STATUS "ForgeLLM: Enabling Vulkan GPU offload backend")
+        set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+        set(FORGELLM_ENABLE_VULKAN ON)
+    endif()
 else()
-    message(STATUS "ForgeLLM: Vulkan SDK not found, building CPU-only ARM64 backend")
+    message(STATUS "ForgeLLM: Vulkan backend disabled or SDK not found, building CPU-only ARM64 backend")
     set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 endif()
 
 add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama-build" EXCLUDE_FROM_ALL)
+
+if(FORGELLM_ENABLE_VULKAN AND NOT FORGELLM_VK_HEADERS_DIR STREQUAL "" AND TARGET ggml-vulkan)
+    target_include_directories(ggml-vulkan SYSTEM PRIVATE "${FORGELLM_VK_HEADERS_DIR}")
+endif()
 
 add_library(forgellm_jni SHARED
     llama-jni.cpp
@@ -64,7 +91,7 @@ target_link_libraries(forgellm_jni PRIVATE
     ${ANDROID_LIB}
 )
 
-if(Vulkan_FOUND AND GGML_VULKAN)
+if(FORGELLM_ENABLE_VULKAN)
     target_link_libraries(forgellm_jni PRIVATE Vulkan::Vulkan)
     target_compile_definitions(forgellm_jni PRIVATE FORGELLM_HAS_VULKAN=1)
 endif()
