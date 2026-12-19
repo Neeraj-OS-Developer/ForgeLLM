@@ -11,6 +11,9 @@ plugins {
 val enableNativeBuild =
   providers.gradleProperty("enableNativeBuild").orNull?.toBoolean() == true
 
+val enableVulkan =
+  providers.gradleProperty("enableVulkan").orNull?.toBoolean() ?: true
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -34,11 +37,12 @@ android {
         cmake {
           cppFlags += listOf("-std=c++17", "-O3", "-fexceptions", "-frtti")
           arguments += listOf(
+            "-DCMAKE_BUILD_TYPE=Release",
             "-DANDROID_STL=c++_shared",
             "-DANDROID_PLATFORM=android-24",
             "-DGGML_OPENMP=OFF",
             "-DGGML_LLAMAFILE=OFF",
-            "-DGGML_VULKAN=ON",
+            "-DGGML_VULKAN=${if (enableVulkan) "ON" else "OFF"}",
             "-DLLAMA_CURL=OFF",
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
@@ -80,7 +84,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

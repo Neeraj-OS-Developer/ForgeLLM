@@ -1,4 +1,4 @@
-name: Build ForgeLLM APK (arm64-v8a + llama.cpp)
+name: Build ForgeLLM Signed Release APK (arm64-v8a + llama.cpp)
 
 on:
   push:
@@ -19,9 +19,10 @@ env:
   NDK_VERSION: "27.2.12479018"
   CMAKE_VERSION: "3.22.1"
   LLAMA_CPP_DIR: "app/src/main/cpp/llama.cpp"
+  RELEASE_APK_NAME: "ForgeLLM-release-arm64.apk"
 
 jobs:
-  build-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -30,7 +31,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
@@ -38,12 +39,7 @@ jobs:
       - name: Set up Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-36
-            build-tools;36.0.0
-            ndk;27.2.12479018
-            cmake;3.22.1
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1"
 
       - name: Install host build utilities & Vulkan tools
         run: |
@@ -61,25 +57,69 @@ jobs:
           path: ${{ env.LLAMA_CPP_DIR }}
           key: llama-cpp-${{ inputs.llama_cpp_ref || 'master' }}-${{ hashFiles('app/src/main/cpp/CMakeLists.txt') }}
 
-      - name: Fetch llama.cpp
+      - name: Fetch and verify llama.cpp
         if: steps.cache-llama.outputs.cache-hit != 'true'
         run: |
           rm -rf "${{ env.LLAMA_CPP_DIR }}"
           git clone --depth 1 --branch "${{ inputs.llama_cpp_ref || 'master' }}" \
             https://github.com/ggml-org/llama.cpp.git "${{ env.LLAMA_CPP_DIR }}"
+          test -f "${{ env.LLAMA_CPP_DIR }}/CMakeLists.txt"
 
-      - name: Ensure debug keystore exists
+      - name: Prepare Release Signing Keystore
+        id: signing
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
+          GRADLE_KEYSTORE="$RUNNER_TEMP/gradle-upload.jks"
+          CUSTOM_KEYSTORE="$RUNNER_TEMP/custom-release.jks"
+
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_ALIAS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            echo "Using repository signing secrets."
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$CUSTOM_KEYSTORE"
+
+            if [ "$SECRET_KEY_ALIAS" = "upload" ]; then
+              echo "KEYSTORE_PATH=$CUSTOM_KEYSTORE" >> "$GITHUB_ENV"
+              echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+              echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
+              echo "resign_custom=false" >> "$GITHUB_OUTPUT"
+            else
+              # Generate temporary 'upload' alias keystore for Gradle signingConfigs.release,
+              # then zipalign + re-sign final APK using the custom KEY_ALIAS secret via apksigner.
+              TEMP_PASS="tempforgepass123"
+              keytool -genkeypair -noprompt \
+                -keystore "$GRADLE_KEYSTORE" \
+                -storepass "$TEMP_PASS" \
+                -alias upload \
+                -keypass "$TEMP_PASS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=ForgeLLM CI,O=ForgeLLM,C=US"
+              echo "KEYSTORE_PATH=$GRADLE_KEYSTORE" >> "$GITHUB_ENV"
+              echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+              echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+              echo "resign_custom=true" >> "$GITHUB_OUTPUT"
+              echo "custom_keystore=$CUSTOM_KEYSTORE" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Signing secrets not configured; generating self-signed release keystore for direct install."
+            GEN_PASS="forgellmrelease123"
+            keytool -genkeypair -noprompt \
+              -keystore "$GRADLE_KEYSTORE" \
+              -storepass "$GEN_PASS" \
+              -alias upload \
+              -keypass "$GEN_PASS" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=ForgeLLM Release,O=ForgeLLM,C=US"
+            echo "KEYSTORE_PATH=$GRADLE_KEYSTORE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$GEN_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$GEN_PASS" >> "$GITHUB_ENV"
+            echo "resign_custom=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Cache Gradle packages
@@ -95,25 +135,60 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Build arm64-v8a native engine & Debug APK
+      - name: Build arm64-v8a Release Native Engine & Signed Release APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: |
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:assembleRelease \
             -PenableNativeBuild=true \
+            -PenableVulkan=${{ inputs.enable_vulkan || 'true' }} \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
             --stacktrace
 
-      - name: Verify native library inside APK
+      - name: Finalize & Verify Signed Release APK
+        env:
+          SECRET_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK_PATH"
-          echo "APK size: $(du -h "$APK_PATH" | cut -f1)"
-          unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/.*\.so" || true
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="${{ env.RELEASE_APK_NAME }}"
+          BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          test -f "$RAW_APK"
 
-      - name: Upload Debug APK Artifact
+          if [ "${{ steps.signing.outputs.resign_custom }}" = "true" ]; then
+            ALIGNED_APK="$RUNNER_TEMP/aligned-release.apk"
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "${{ steps.signing.outputs.custom_keystore }}" \
+              --ks-pass "pass:$SECRET_STORE_PASS" \
+              --ks-key-alias "$SECRET_KEY_ALIAS" \
+              --key-pass "pass:$SECRET_KEY_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+          else
+            cp "$RAW_APK" "$OUT_APK"
+          fi
+
+          echo "Release APK size: $(du -h "$OUT_APK" | cut -f1)"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$OUT_APK"
+          echo "Native libraries bundled:"
+          unzip -l "$OUT_APK" | grep -E "lib/arm64-v8a/.*\.so" || true
+          test -f "app/build/outputs/mapping/release/mapping.txt" && echo "R8 mapping file verified."
+
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ForgeLLM-arm64-v8a-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ForgeLLM-release-arm64
+          path: ${{ env.RELEASE_APK_NAME }}
+          retention-days: 30
+
+      - name: Upload R8 Mapping File Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ForgeLLM-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
           retention-days: 30
