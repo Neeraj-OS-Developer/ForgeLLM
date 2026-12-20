@@ -44,7 +44,10 @@ data class EngineConfig(
     val repeatPenalty: Float = 1.1f,
     val maxTokens: Int = 1024,
     val criticalRamMarginMb: Int = 512,
-    val systemPrompt: String = SystemPromptPresets.DEFAULT.prompt
+    val systemPrompt: String = SystemPromptPresets.DEFAULT.prompt,
+    val autoScrollEnabled: Boolean = false,
+    val thinkModeEnabled: Boolean = false,
+    val researchModeEnabled: Boolean = false
 )
 
 enum class SystemPromptPresets(val title: String, val badge: String, val prompt: String) {

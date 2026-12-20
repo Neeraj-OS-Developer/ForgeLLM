@@ -196,7 +196,10 @@ class SettingsRepository(
             maxTokens = prefs.getInt(KEY_MAX_TOKENS, rec.maxTokens).coerceIn(128, 4096),
             criticalRamMarginMb = prefs.getInt(KEY_RAM_MARGIN, rec.criticalRamMarginMb).coerceIn(256, 2048),
             systemPrompt = prefs.getString(KEY_SYS_PROMPT, SystemPromptPresets.DEFAULT.prompt)
-                ?: SystemPromptPresets.DEFAULT.prompt
+                ?: SystemPromptPresets.DEFAULT.prompt,
+            autoScrollEnabled = prefs.getBoolean(KEY_AUTO_SCROLL, false),
+            thinkModeEnabled = prefs.getBoolean(KEY_THINK_MODE, false),
+            researchModeEnabled = prefs.getBoolean(KEY_RESEARCH_MODE, false)
         )
     }
 
@@ -207,7 +210,12 @@ class SettingsRepository(
     }
 
     fun resetToRecommended(profile: HardwareProfile) {
-        val rec = profile.recommendedConfig.copy(systemPrompt = _config.value.systemPrompt)
+        val rec = profile.recommendedConfig.copy(
+            systemPrompt = _config.value.systemPrompt,
+            autoScrollEnabled = _config.value.autoScrollEnabled,
+            thinkModeEnabled = _config.value.thinkModeEnabled,
+            researchModeEnabled = _config.value.researchModeEnabled
+        )
         _config.value = rec
         persist(rec)
     }
@@ -229,6 +237,9 @@ class SettingsRepository(
             .putInt(KEY_MAX_TOKENS, cfg.maxTokens)
             .putInt(KEY_RAM_MARGIN, cfg.criticalRamMarginMb)
             .putString(KEY_SYS_PROMPT, cfg.systemPrompt)
+            .putBoolean(KEY_AUTO_SCROLL, cfg.autoScrollEnabled)
+            .putBoolean(KEY_THINK_MODE, cfg.thinkModeEnabled)
+            .putBoolean(KEY_RESEARCH_MODE, cfg.researchModeEnabled)
             .apply()
     }
 
@@ -248,5 +259,8 @@ class SettingsRepository(
         const val KEY_MAX_TOKENS = "max_tokens"
         const val KEY_RAM_MARGIN = "critical_ram_margin_mb"
         const val KEY_SYS_PROMPT = "system_prompt"
+        const val KEY_AUTO_SCROLL = "auto_scroll_enabled"
+        const val KEY_THINK_MODE = "think_mode_enabled"
+        const val KEY_RESEARCH_MODE = "research_mode_enabled"
     }
 }

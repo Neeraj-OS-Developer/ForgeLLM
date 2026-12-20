@@ -330,6 +330,9 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onSendMessage = viewModel::sendMessage,
                                         onStopGeneration = viewModel::stopGeneration,
                                         onNewChat = viewModel::startNewChat,
+                                        onToggleAutoScroll = viewModel::toggleAutoScroll,
+                                        onToggleThinkMode = viewModel::toggleThinkMode,
+                                        onToggleResearchMode = viewModel::toggleResearchMode,
                                         onOpenTemplateLibrary = {
                                             scope.launch { templateDrawerState.open() }
                                         },

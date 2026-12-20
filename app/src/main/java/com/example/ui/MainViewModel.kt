@@ -396,8 +396,18 @@ class MainViewModel(
             }
 
             // Build ChatML prompt from recent history with automatic context shifting
+            val effectiveSystemPrompt = buildString {
+                append(cfg.systemPrompt.trim())
+                if (cfg.thinkModeEnabled) {
+                    append("\n\n[Thinking Mode ON] Reason carefully step by step inside <think>...</think> tags before writing your final concise answer.")
+                }
+                if (cfg.researchModeEnabled) {
+                    append("\n\n[Deep Research Mode ON] Provide a thorough, well-structured analysis covering key facts, trade-offs, edge cases, and practical takeaways. Because you run offline without web access, clearly note any details that need live verification.")
+                }
+            }.trim()
+
             val formattedPrompt = buildChatMlPromptWithContextShift(
-                systemPrompt = cfg.systemPrompt.trim(),
+                systemPrompt = effectiveSystemPrompt,
                 history = priorHistory,
                 latestUserText = text,
                 contextSize = cfg.contextSize,
@@ -573,6 +583,22 @@ class MainViewModel(
         val safe = marginMb.coerceIn(256, 2048)
         settingsRepo.update { it.copy(criticalRamMarginMb = safe) }
         memoryGuard.setCriticalMarginMb(safe)
+    }
+
+    fun toggleAutoScroll() {
+        val next = !engineConfig.value.autoScrollEnabled
+        settingsRepo.update { it.copy(autoScrollEnabled = next) }
+        showBanner(if (next) "Auto-scroll enabled" else "Auto-scroll disabled (manual scroll)")
+    }
+
+    fun toggleThinkMode() {
+        val next = !engineConfig.value.thinkModeEnabled
+        settingsRepo.update { it.copy(thinkModeEnabled = next) }
+    }
+
+    fun toggleResearchMode() {
+        val next = !engineConfig.value.researchModeEnabled
+        settingsRepo.update { it.copy(researchModeEnabled = next) }
     }
 
     fun resetToRecommendedSettings() {

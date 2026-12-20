@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,43 +30,48 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerticalAlignBottom
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -69,6 +80,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.MessageEntity
 import com.example.data.local.PromptTemplateEntity
@@ -76,6 +88,8 @@ import com.example.data.model.EngineConfig
 import com.example.data.model.HardwareProfile
 import com.example.ui.EngineStatus
 import com.example.ui.components.MarkdownText
+import com.example.ui.components.ThinkingBlockCard
+import com.example.ui.components.parseAssistantMessage
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralCritical
@@ -93,6 +107,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VoidBlack
 import com.example.ui.util.FormatUtils
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatScreen(
@@ -104,6 +119,9 @@ fun ChatScreen(
     onSendMessage: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onNewChat: () -> Unit,
+    onToggleAutoScroll: () -> Unit,
+    onToggleThinkMode: () -> Unit,
+    onToggleResearchMode: () -> Unit,
     onOpenTemplateLibrary: () -> Unit,
     onGoToModels: () -> Unit,
     onGoToSettings: () -> Unit,
@@ -111,10 +129,29 @@ fun ChatScreen(
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val isAtBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+            if (lastVisible == null || layoutInfo.totalItemsCount == 0) {
+                true
+            } else {
+                lastVisible.index >= layoutInfo.totalItemsCount - 1 &&
+                    lastVisible.offset + lastVisible.size <= layoutInfo.viewportEndOffset + 48
+            }
+        }
+    }
+
+    // Strict manual-by-default scrolling: only auto-scroll when the user explicitly turns Auto-Scroll ON.
+    LaunchedEffect(
+        engineConfig.autoScrollEnabled,
+        messages.size,
+        messages.lastOrNull()?.content?.length
+    ) {
+        if (engineConfig.autoScrollEnabled && messages.isNotEmpty() && !listState.isScrollInProgress) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -122,22 +159,34 @@ fun ChatScreen(
         promptTemplates.firstOrNull { it.prompt.trim() == engineConfig.systemPrompt.trim() }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF141D2E).copy(alpha = 0.55f),
+                        VoidBlack
+                    ),
+                    radius = 900f
+                )
+            )
+            .imePadding()
+    ) {
+        // Layer 1: Full-height chat canvas behind the floating translucent glass composer
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
-                .widthIn(max = 780.dp)
-                .align(Alignment.Center)
+                .widthIn(max = 820.dp)
+                .align(Alignment.TopCenter)
         ) {
-            // Live warning strip (OOM guard or missing NDK build info)
             AnimatedVisibility(visible = !engineStatus.isNativeAvailable && messages.isEmpty()) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = AmberContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmberContainer.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f))
                 ) {
                     Row(
@@ -147,7 +196,7 @@ fun ChatScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = "Build status notice",
+                            contentDescription = "Engine status notice",
                             tint = AmberWarning,
                             modifier = Modifier.size(18.dp)
                         )
@@ -155,6 +204,7 @@ fun ChatScreen(
                             text = engineStatus.nativeUnavailableReason
                                 ?: "Precompiled llama.cpp runtime unavailable on this device ABI.",
                             style = MaterialTheme.typography.bodySmall.copy(color = AmberWarning),
+                            softWrap = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -168,18 +218,29 @@ fun ChatScreen(
                     activeModelName = engineStatus.activeModel?.displayName,
                     onGoToModels = onGoToModels,
                     onGoToSettings = onGoToSettings,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(bottom = 176.dp)
                 )
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 10.dp,
+                        bottom = 192.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(messages, key = { it.id }) { msg ->
                         val isLastStreaming =
-                            engineStatus.isGenerating && msg.id == messages.lastOrNull()?.id && msg.role == "assistant"
+                            engineStatus.isGenerating &&
+                                msg.id == messages.lastOrNull()?.id &&
+                                msg.role == "assistant"
                         MessageRow(
                             message = msg,
                             isStreaming = isLastStreaming
@@ -187,74 +248,151 @@ fun ChatScreen(
                     }
                 }
             }
+        }
 
-            // Bottom Composer Bar
-            HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SlateSurface)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(
-                        onClick = onOpenTemplateLibrary,
-                        shape = RoundedCornerShape(10.dp),
-                        color = SlateSurfaceHigh,
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        modifier = Modifier.testTag("system_prompt_selector")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = null,
-                                tint = MintPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Template: ${activeTemplate?.badge ?: "Custom"}",
-                                style = MaterialTheme.typography.labelMedium.copy(color = TextSecondary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "${engineConfig.kvCacheType.label} · ${engineConfig.contextSize} ctx",
-                            style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
+        // Layer 2: Soft translucent gradient fade so messages glide under the floating glass composer
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(200.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            VoidBlack.copy(alpha = 0.65f),
+                            VoidBlack.copy(alpha = 0.90f)
                         )
-                        IconButton(
-                            onClick = onNewChat,
-                            modifier = Modifier.testTag("new_chat_button")
+                    )
+                )
+        )
+
+        // Layer 3: Floating utility strip + ultra-realistic translucent glass composer card
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .widthIn(max = 820.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Compact floating strip: Template pill | Auto-scroll toggle | Jump-to-latest
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                GlassUtilityChip(
+                    icon = Icons.Outlined.Tune,
+                    label = activeTemplate?.badge ?: "Custom",
+                    active = false,
+                    activeColor = MintPrimary,
+                    onClick = onOpenTemplateLibrary,
+                    testTag = "system_prompt_selector"
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassUtilityChip(
+                        icon = Icons.Outlined.VerticalAlignBottom,
+                        label = if (engineConfig.autoScrollEnabled) "Auto-scroll ON" else "Auto-scroll",
+                        active = engineConfig.autoScrollEnabled,
+                        activeColor = MintPrimary,
+                        onClick = onToggleAutoScroll,
+                        testTag = "auto_scroll_toggle"
+                    )
+
+                    AnimatedVisibility(
+                        visible = messages.isNotEmpty() && !isAtBottom,
+                        enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.8f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F2737).copy(alpha = 0.72f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(bounded = true, color = MintPrimary),
+                                    onClick = {
+                                        scope.launch {
+                                            if (messages.isNotEmpty()) {
+                                                listState.animateScrollToItem(messages.lastIndex)
+                                            }
+                                        }
+                                    }
+                                )
+                                .testTag("jump_to_bottom_button"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.AddComment,
-                                contentDescription = "Start new chat",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = "Scroll to latest message",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                 }
+            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Ultra-realistic translucent frosted glass composer (DeepSeek-inspired)
+            val composerShape = RoundedCornerShape(26.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(
+                        elevation = 18.dp,
+                        shape = composerShape,
+                        ambientColor = Color.Black.copy(alpha = 0.65f),
+                        spotColor = IndigoSecondary.copy(alpha = 0.18f)
+                    )
+                    .clip(composerShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF262E3E).copy(alpha = 0.56f),
+                                Color(0xFF141923).copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.24f),
+                                Color.White.copy(alpha = 0.08f)
+                            )
+                        ),
+                        shape = composerShape
+                    )
+            ) {
+                // Subtle top inner glass specular sheen
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .padding(horizontal = 24.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.30f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 6.dp)
                 ) {
                     TextField(
                         value = inputText,
@@ -262,22 +400,24 @@ fun ChatScreen(
                         placeholder = {
                             Text(
                                 text = if (engineStatus.activeModel != null) {
-                                    "Prompt ${engineStatus.activeModel.displayName}..."
+                                    "Message ${engineStatus.activeModel.displayName}..."
                                 } else {
-                                    "Enter a prompt (load a .gguf model to run)..."
+                                    "Type a message (load a .gguf model to run)..."
                                 },
-                                style = MaterialTheme.typography.bodyMedium.copy(color = TextMuted),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = Color(0xFFB5C0D4).copy(alpha = 0.65f)
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
+                            .fillMaxWidth()
                             .testTag("chat_input_field"),
                         colors = TextFieldDefaults.colors(
-                            focusedContainerColor = VoidBlack,
-                            unfocusedContainerColor = VoidBlack,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
                             focusedTextColor = TextPrimary,
@@ -285,55 +425,237 @@ fun ChatScreen(
                             cursorColor = MintPrimary
                         ),
                         maxLines = 5,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary)
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = TextPrimary,
+                            lineHeight = 21.sp
+                        )
                     )
 
-                    if (engineStatus.isGenerating) {
-                        Surface(
-                            onClick = onStopGeneration,
-                            shape = CircleShape,
-                            color = CoralCritical,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("stop_generation_button")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        // Bottom-left transparent Think & Research toggle pills
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Stop generation",
-                                    tint = VoidBlack,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
+                            GlassModePill(
+                                icon = Icons.Outlined.Psychology,
+                                label = "Think",
+                                active = engineConfig.thinkModeEnabled,
+                                onClick = onToggleThinkMode,
+                                testTag = "think_mode_toggle"
+                            )
+                            GlassModePill(
+                                icon = Icons.Outlined.Language,
+                                label = "Research",
+                                active = engineConfig.researchModeEnabled,
+                                onClick = onToggleResearchMode,
+                                testTag = "research_mode_toggle"
+                            )
                         }
-                    } else {
-                        val canSend = inputText.isNotBlank()
-                        Surface(
-                            onClick = {
-                                if (canSend) {
-                                    val msg = inputText
-                                    inputText = ""
-                                    onSendMessage(msg)
-                                }
-                            },
-                            shape = CircleShape,
-                            color = if (canSend) MintPrimary else SlateSurfaceHigh,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("send_message_button")
+
+                        // Bottom-right actions: New Chat + Send/Stop
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            IconButton(
+                                onClick = onNewChat,
+                                modifier = Modifier.testTag("new_chat_button")
+                            ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send prompt",
-                                    tint = if (canSend) VoidBlack else TextMuted,
+                                    imageVector = Icons.Outlined.AddComment,
+                                    contentDescription = "Start new chat",
+                                    tint = TextPrimary.copy(alpha = 0.82f),
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+
+                            if (engineStatus.isGenerating) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(CoralCritical.copy(alpha = 0.90f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(bounded = true, color = Color.White),
+                                            onClick = onStopGeneration
+                                        )
+                                        .testTag("stop_generation_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = "Stop generation",
+                                        tint = VoidBlack,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            } else {
+                                val canSend = inputText.isNotBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (canSend) MintPrimary else Color.White.copy(alpha = 0.12f)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (canSend) Color.Transparent else Color.White.copy(alpha = 0.16f),
+                                            shape = CircleShape
+                                        )
+                                        .clickable(
+                                            enabled = canSend,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(bounded = true, color = VoidBlack),
+                                            onClick = {
+                                                val msg = inputText
+                                                inputText = ""
+                                                onSendMessage(msg)
+                                            }
+                                        )
+                                        .testTag("send_message_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send prompt",
+                                        tint = if (canSend) VoidBlack else TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GlassModePill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val pillShape = RoundedCornerShape(50.dp)
+    val bgBrush = if (active) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF4278FF).copy(alpha = 0.30f),
+                Color(0xFF2B52C7).copy(alpha = 0.22f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.09f),
+                Color.White.copy(alpha = 0.03f)
+            )
+        )
+    }
+    val borderColor = if (active) Color(0xFF6FA0FF).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f)
+    val contentColor = if (active) Color(0xFF9EC0FF) else TextSecondary
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(pillShape)
+            .background(bgBrush)
+            .border(1.dp, borderColor, pillShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true, color = IndigoSecondary),
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = contentColor,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 12.sp
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlassUtilityChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val shape = RoundedCornerShape(50.dp)
+    val bgColor = if (active) activeColor.copy(alpha = 0.18f) else Color(0xFF1A202E).copy(alpha = 0.56f)
+    val borderColor = if (active) activeColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.13f)
+    val fgColor = if (active) activeColor else TextSecondary
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true, color = activeColor),
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = fgColor,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -355,12 +677,16 @@ private fun EmptyConsoleState(
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = SlateSurface,
-            border = BorderStroke(1.dp, HairlineBorder),
+            shape = RoundedCornerShape(22.dp),
+            color = SlateSurface.copy(alpha = 0.80f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(modifier = Modifier.fillMaxWidth().height(164.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(158.dp)
+            ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_engine_banner_1797694376510),
                     contentDescription = "On-device neural tensor mapping banner",
@@ -382,24 +708,23 @@ private fun EmptyConsoleState(
                         .padding(16.dp)
                 ) {
                     Text(
-                        text = if (activeModelName != null) "Ready for Local Inference" else "Zero-OOM On-Device Engine",
+                        text = if (activeModelName != null) "Where would you like to begin?" else "Zero-OOM On-Device Engine",
                         style = MaterialTheme.typography.titleLarge.copy(color = TextPrimary)
                     )
                     Text(
-                        text = "mmap smart loading · ${engineConfig.kvCacheType.label} KV · ${if (engineConfig.flashAttention) "Flash Attn ON" else "Flash Attn OFF"}",
+                        text = "mmap smart loading · ${engineConfig.kvCacheType.label} KV · ${if (engineConfig.autoScrollEnabled) "Auto-scroll ON" else "Manual scroll"}",
                         style = MaterialTheme.typography.labelMedium.copy(color = MintPrimary)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Hardware summary strip
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = SlateSurface,
-            border = BorderStroke(1.dp, HairlineBorder),
+            color = SlateSurface.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -418,15 +743,18 @@ private fun EmptyConsoleState(
                     )
                     Text(
                         text = "${FormatUtils.formatMbLong(hardwareProfile.totalRamMb)} RAM · ${hardwareProfile.performanceCores}P+${hardwareProfile.efficiencyCores}E Cores",
-                        style = MaterialTheme.typography.labelMedium.copy(color = TextPrimary)
+                        style = MaterialTheme.typography.labelMedium.copy(color = TextPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MintContainer
                 ) {
                     Text(
-                        text = if (hardwareProfile.vulkanSupported) "VULKAN" else "CPU",
+                        text = if (hardwareProfile.primaryAbi.contains("arm64")) "ARM64" else "x86_64",
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = MintPrimary,
                             fontWeight = FontWeight.SemiBold
@@ -437,7 +765,7 @@ private fun EmptyConsoleState(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -445,8 +773,11 @@ private fun EmptyConsoleState(
         ) {
             Button(
                 onClick = onGoToModels,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("empty_import_models_button"),
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("empty_import_models_button"),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintPrimary,
                     contentColor = VoidBlack
@@ -462,9 +793,12 @@ private fun EmptyConsoleState(
             }
             OutlinedButton(
                 onClick = onGoToSettings,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("empty_engine_settings_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, HairlineBorder)
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("empty_engine_settings_button"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Tune,
@@ -486,12 +820,12 @@ private fun MessageRow(
     isStreaming: Boolean
 ) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
+    var copiedText by remember { mutableStateOf(false) }
 
-    LaunchedEffect(copied) {
-        if (copied) {
+    LaunchedEffect(copiedText) {
+        if (copiedText) {
             delay(1500L)
-            copied = false
+            copiedText = false
         }
     }
 
@@ -503,20 +837,27 @@ private fun MessageRow(
             ) {
                 Surface(
                     shape = RoundedCornerShape(
-                        topStart = 18.dp,
-                        topEnd = 18.dp,
-                        bottomStart = 18.dp,
-                        bottomEnd = 4.dp
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 20.dp,
+                        bottomEnd = 6.dp
                     ),
-                    color = IndigoContainer,
+                    color = IndigoContainer.copy(alpha = 0.85f),
                     border = BorderStroke(1.dp, IndigoSecondary.copy(alpha = 0.35f)),
                     modifier = Modifier.widthIn(max = 310.dp)
                 ) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium.copy(color = IndigoOnContainer),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = IndigoOnContainer,
+                                lineHeight = 21.sp
+                            ),
+                            softWrap = true,
+                            overflow = TextOverflow.Clip,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -536,7 +877,9 @@ private fun MessageRow(
                         imageVector = Icons.Outlined.WarningAmber,
                         contentDescription = null,
                         tint = AmberWarning,
-                        modifier = Modifier.size(18.dp).padding(top = 2.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            .padding(top = 2.dp)
                     )
                     MarkdownText(
                         markdown = message.content,
@@ -546,55 +889,112 @@ private fun MessageRow(
             }
         }
         else -> {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = SlateSurface,
-                border = BorderStroke(1.dp, HairlineBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)
-                ) {
-                    if (message.content.isEmpty() && isStreaming) {
-                        Text(
-                            text = "Thinking… ▍",
-                            style = MaterialTheme.typography.bodyMedium.copy(color = MintPrimary)
-                        )
-                    } else {
-                        MarkdownText(
-                            markdown = message.content,
-                            isStreaming = isStreaming
-                        )
-                    }
+            val parsed = remember(message.content, isStreaming) {
+                parseAssistantMessage(message.content, isStreaming)
+            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Separate DeepSeek-style Thinking Box with its own Copy button
+                if (parsed.thinkingText.isNotEmpty()) {
+                    ThinkingBlockCard(
+                        thinkingText = parsed.thinkingText,
+                        isStreamingThinking = parsed.isThinkingInProgress,
+                        initiallyExpanded = true
+                    )
+                }
+
+                // Separate Answer Box (Markdown prose + separate Code Block cards each with own Copy)
+                if (parsed.answerMarkdown.isNotEmpty() || (parsed.thinkingText.isEmpty() && isStreaming)) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = SlateSurface.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = if (message.tokensPerSec > 0.0) {
-                                FormatUtils.formatSpeed(message.tokensPerSec)
-                            } else {
-                                if (isStreaming) "Streaming…" else "Local"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = if (isStreaming) MintPrimary else TextMuted
-                            )
-                        )
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(message.content))
-                                copied = true
-                            },
-                            modifier = Modifier.testTag("copy_message_${message.id}")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                                contentDescription = if (copied) "Copied response" else "Copy response",
-                                tint = if (copied) MintPrimary else TextMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (parsed.answerMarkdown.isEmpty() && isStreaming) {
+                                Text(
+                                    text = "Thinking… ▍",
+                                    style = MaterialTheme.typography.bodyMedium.copy(color = MintPrimary)
+                                )
+                            } else {
+                                MarkdownText(
+                                    markdown = parsed.answerMarkdown,
+                                    isStreaming = isStreaming && !parsed.isThinkingInProgress
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (message.tokensPerSec > 0.0) {
+                                        FormatUtils.formatSpeed(message.tokensPerSec)
+                                    } else {
+                                        if (isStreaming) "Streaming…" else "Local"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (isStreaming) MintPrimary else TextMuted
+                                    ),
+                                    maxLines = 1
+                                )
+
+                                // Dedicated Copy Text button (copies ONLY answer text, separate from Thinking & Code)
+                                val copyPayload = parsed.plainAnswerText.ifBlank { parsed.answerMarkdown }
+                                if (copyPayload.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = ripple(bounded = true, color = MintPrimary),
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(copyPayload))
+                                                    copiedText = true
+                                                }
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .testTag("copy_message_${message.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copiedText) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                                contentDescription = if (copiedText) "Copied text" else "Copy answer text",
+                                                tint = if (copiedText) MintPrimary else TextSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = if (copiedText) {
+                                                    "Copied"
+                                                } else if (parsed.hasCodeBlocks) {
+                                                    "Copy text"
+                                                } else {
+                                                    "Copy"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    color = if (copiedText) MintPrimary else TextSecondary
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
