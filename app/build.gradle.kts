@@ -23,7 +23,7 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.forgellm.qxtrvn"
-    minSdk = 24
+    minSdk = 29
     targetSdk = 37
     versionCode = 1
     versionName = "1.0.0"
