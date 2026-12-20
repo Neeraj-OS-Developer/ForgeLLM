@@ -21,7 +21,7 @@ class AppContainer(context: Context) {
     val initialHardwareProfile: HardwareProfile by lazy { hardwareProfiler.captureProfile() }
     val memoryGuard: MemoryGuard by lazy { MemoryGuard(hardwareProfiler) }
     val storageManager: ModelStorageManager by lazy { ModelStorageManager(appContext) }
-    val llamaBridge: LlamaBridge by lazy { LlamaBridge() }
+    val llamaBridge: LlamaBridge by lazy { LlamaBridge(appContext) }
 
     val chatRepository: ChatRepository by lazy { ChatRepository(database.chatDao()) }
     val modelRepository: ModelRepository by lazy { ModelRepository(database.modelDao()) }

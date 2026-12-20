@@ -255,11 +255,7 @@ fun SettingsScreen(
                         steps = 15,
                         onValueChange = { onGpuLayersChange(it.roundToInt()) },
                         accent = IndigoSecondary,
-                        hint = if (hardwareProfile.vulkanSupported) {
-                            "Vulkan hardware detected · Split layers CPU+GPU"
-                        } else {
-                            "Vulkan not reported on this device · Keep at 0"
-                        },
+                        hint = "Bundled prebuilt llama.cpp AAR runs CPU SIMD (arm64 dotprod/i8mm & x86_64)",
                         testTag = "slider_gpu_layers"
                     )
                 }
@@ -431,7 +427,7 @@ private fun HardwareProfilerCard(
             ) {
                 ProfileCell("RAM (FREE/TOT)", "${FormatUtils.formatMbCompact(ramTelemetry.freeMb)} / ${FormatUtils.formatMbCompact(profile.totalRamMb)}", Modifier.weight(1f))
                 ProfileCell("CPU TOPOLOGY", "${profile.performanceCores}P + ${profile.efficiencyCores}E cores", Modifier.weight(1f))
-                ProfileCell("BACKEND", if (engineStatus.isNativeAvailable) "NATIVE" else "CI NDK", Modifier.weight(0.75f))
+                ProfileCell("BACKEND", if (engineStatus.isNativeAvailable) "PREBUILT" else "UNAVAIL", Modifier.weight(0.75f))
             }
 
             OutlinedButton(

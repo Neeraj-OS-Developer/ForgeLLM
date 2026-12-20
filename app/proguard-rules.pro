@@ -10,24 +10,22 @@
 -renamesourcefileattribute SourceFile
 
 # --- Critical JNI & Native Method Protection ---
-# Prevent R8 from stripping or renaming any class/method linked from llama-jni.cpp
+# Precompiled llamacpp-kotlin AAR ships an empty proguard.txt, so explicitly keep all classes
+# and JNI callbacks (LlamaContext$PartialCompletionCallback.onPartialCompletion) invoked from C++.
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+
+-keep class org.nehuatl.llamacpp.** {
+    *;
+}
+-dontwarn org.nehuatl.llamacpp.**
 
 -keep class com.example.engine.LlamaBridge {
     *;
 }
 -keep class com.example.engine.LlamaBridge$* {
     *;
-}
-
-# Callback interface invoked directly from C++ via JNI GetMethodID("onToken", "(Ljava/lang/String;Z)Z")
--keep interface com.example.engine.LlamaTokenCallback {
-    public boolean onToken(java.lang.String, boolean);
-}
--keep class * implements com.example.engine.LlamaTokenCallback {
-    public boolean onToken(java.lang.String, boolean);
 }
 
 # Streaming events and engine classes

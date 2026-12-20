@@ -1,30 +1,18 @@
-name: Build ForgeLLM Signed Release APK (arm64-v8a + llama.cpp)
+name: Build ForgeLLM Signed Release APK
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      llama_cpp_ref:
-        description: "llama.cpp git tag, branch, or commit SHA"
-        required: false
-        default: "master"
-      enable_vulkan:
-        description: "Enable Vulkan GPU offload backend"
-        required: false
-        default: "true"
 
 env:
-  NDK_VERSION: "28.2.13676358"
-  CMAKE_VERSION: "3.22.1"
-  LLAMA_CPP_DIR: "app/src/main/cpp/llama.cpp"
-  RELEASE_APK_NAME: "ForgeLLM-release-arm64.apk"
+  RELEASE_APK_NAME: "ForgeLLM-release-arm64-x64.apk"
 
 jobs:
   build-release-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -36,54 +24,10 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Set up Android SDK, NDK, and CMake
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1"
-
-      - name: Install host build utilities & Vulkan tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ninja-build \
-            glslc \
-            libvulkan-dev \
-            python3
-
-      - name: Stage isolated Vulkan-Hpp headers for Android NDK
-        id: vk-headers
-        run: |
-          VK_HEADERS_DIR="$RUNNER_TEMP/vk-headers"
-          rm -rf "$VK_HEADERS_DIR"
-          mkdir -p "$VK_HEADERS_DIR"
-          if [ -d /usr/include/vulkan ]; then
-            cp -r /usr/include/vulkan "$VK_HEADERS_DIR/vulkan"
-          fi
-          if [ -d /usr/include/vk_video ]; then
-            cp -r /usr/include/vk_video "$VK_HEADERS_DIR/vk_video"
-          fi
-          if [ -f "$VK_HEADERS_DIR/vulkan/vulkan.hpp" ]; then
-            echo "Staged isolated Vulkan-Hpp headers at $VK_HEADERS_DIR"
-            echo "VK_HEADERS_DIR=$VK_HEADERS_DIR" >> "$GITHUB_ENV"
-          else
-            echo "Warning: vulkan/vulkan.hpp not found in /usr/include/vulkan; CMake will fall back to CPU-only backend."
-            echo "VK_HEADERS_DIR=" >> "$GITHUB_ENV"
-          fi
-
-      - name: Cache llama.cpp source
-        id: cache-llama
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.LLAMA_CPP_DIR }}
-          key: llama-cpp-${{ inputs.llama_cpp_ref || 'master' }}-${{ hashFiles('app/src/main/cpp/CMakeLists.txt') }}
-
-      - name: Fetch and verify llama.cpp
-        if: steps.cache-llama.outputs.cache-hit != 'true'
-        run: |
-          rm -rf "${{ env.LLAMA_CPP_DIR }}"
-          git clone --depth 1 --branch "${{ inputs.llama_cpp_ref || 'master' }}" \
-            https://github.com/ggml-org/llama.cpp.git "${{ env.LLAMA_CPP_DIR }}"
-          test -f "${{ env.LLAMA_CPP_DIR }}/CMakeLists.txt"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
       - name: Prepare Release Signing Keystore
         id: signing
@@ -106,8 +50,6 @@ jobs:
               echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
               echo "resign_custom=false" >> "$GITHUB_OUTPUT"
             else
-              # Generate temporary 'upload' alias keystore for Gradle signingConfigs.release,
-              # then zipalign + re-sign final APK using the custom KEY_ALIAS secret via apksigner.
               TEMP_PASS="tempforgepass123"
               keytool -genkeypair -noprompt \
                 -keystore "$GRADLE_KEYSTORE" \
@@ -155,14 +97,9 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Build arm64-v8a Release Native Engine & Signed Release APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+      - name: Build Signed Release APK (Precompiled llama.cpp AAR)
         run: |
           ./gradlew :app:assembleRelease \
-            -PenableNativeBuild=true \
-            -PenableVulkan=${{ inputs.enable_vulkan || 'true' }} \
-            -PvkHeadersDir="${{ env.VK_HEADERS_DIR }}" \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
             --stacktrace
 
@@ -197,13 +134,13 @@ jobs:
           echo "Release APK size: $(du -h "$OUT_APK" | cut -f1)"
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$OUT_APK"
           echo "Native libraries bundled:"
-          unzip -l "$OUT_APK" | grep -E "lib/arm64-v8a/.*\.so" || true
+          unzip -l "$OUT_APK" | grep -E "lib/(arm64-v8a|x86_64)/.*\.so" || true
           test -f "app/build/outputs/mapping/release/mapping.txt" && echo "R8 mapping file verified."
 
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ForgeLLM-release-arm64
+          name: ForgeLLM-release-apk
           path: ${{ env.RELEASE_APK_NAME }}
           retention-days: 30
 

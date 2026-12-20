@@ -152,7 +152,8 @@ fun ChatScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Preview build without NDK binaries. Build via GitHub Actions (.github/workflows/build-apk.yml) to compile arm64-v8a llama.cpp.",
+                            text = engineStatus.nativeUnavailableReason
+                                ?: "Precompiled llama.cpp runtime unavailable on this device ABI.",
                             style = MaterialTheme.typography.bodySmall.copy(color = AmberWarning),
                             modifier = Modifier.weight(1f)
                         )

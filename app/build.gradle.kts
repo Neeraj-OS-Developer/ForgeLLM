@@ -8,15 +8,6 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val enableNativeBuild =
-  providers.gradleProperty("enableNativeBuild").orNull?.toBoolean() == true
-
-val enableVulkan =
-  providers.gradleProperty("enableVulkan").orNull?.toBoolean() ?: true
-
-val vkHeadersDir =
-  providers.gradleProperty("vkHeadersDir").orNull
-
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -30,44 +21,10 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    buildConfigField("boolean", "NATIVE_BUILD_ENABLED", enableNativeBuild.toString())
+    buildConfigField("boolean", "NATIVE_BUILD_ENABLED", "true")
 
-    if (enableNativeBuild) {
-      ndk {
-        abiFilters += listOf("arm64-v8a")
-      }
-      externalNativeBuild {
-        cmake {
-          cppFlags += listOf("-std=c++17", "-O3", "-fexceptions", "-frtti")
-          val cmakeArgs = mutableListOf(
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DANDROID_STL=c++_shared",
-            "-DANDROID_PLATFORM=android-24",
-            "-DGGML_OPENMP=OFF",
-            "-DGGML_LLAMAFILE=OFF",
-            "-DGGML_VULKAN=${if (enableVulkan) "ON" else "OFF"}",
-            "-DLLAMA_CURL=OFF",
-            "-DLLAMA_BUILD_TESTS=OFF",
-            "-DLLAMA_BUILD_EXAMPLES=OFF",
-            "-DLLAMA_BUILD_SERVER=OFF",
-            "-DLLAMA_BUILD_COMMON=OFF"
-          )
-          if (!vkHeadersDir.isNullOrBlank()) {
-            cmakeArgs += "-DANDROID_VK_HEADERS_DIR=$vkHeadersDir"
-            cmakeArgs += "-DVulkan_INCLUDE_DIR=$vkHeadersDir"
-          }
-          arguments += cmakeArgs
-        }
-      }
-    }
-  }
-
-  if (enableNativeBuild) {
-    externalNativeBuild {
-      cmake {
-        path = file("src/main/cpp/CMakeLists.txt")
-        version = "3.22.1"
-      }
+    ndk {
+      abiFilters += listOf("arm64-v8a", "x86_64")
     }
   }
 
@@ -159,6 +116,7 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.llamacpp.kotlin)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

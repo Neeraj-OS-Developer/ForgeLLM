@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 data class EngineStatus(
     val isNativeAvailable: Boolean = false,
     val nativeUnavailableReason: String? = null,
-    val backendInfo: String = "NDK Pending",
+    val backendInfo: String = "Precompiled",
     val activeModel: ModelEntity? = null,
     val isLoadingModel: Boolean = false,
     val isGenerating: Boolean = false,
@@ -195,7 +195,7 @@ class MainViewModel(
                 )
             }
             showBanner(
-                "Native llama.cpp library missing in this preview build. Build via GitHub Actions for arm64-v8a.",
+                llamaBridge.loadFailureReason ?: "Precompiled llama.cpp engine unavailable on this device ABI.",
                 isError = true
             )
             return
@@ -377,12 +377,17 @@ class MainViewModel(
                 systemPrompt = cfg.systemPrompt
             ).also { _activeConversationId.value = it }
 
+            val priorHistory = if (isNewConv) {
+                emptyList()
+            } else {
+                activeMessages.value.filter { it.role == "user" || it.role == "assistant" }
+            }
             chatRepo.addMessage(convId, role = "user", content = text)
 
             if (!llamaBridge.isNativeAvailable || activeModel == null) {
                 val notice = if (!llamaBridge.isNativeAvailable) {
-                    "Local inference requires the `arm64-v8a` `llama.cpp` native library (`libforgellm_jni.so`), which is not bundled in this non-NDK preview build.\n\n" +
-                        "To compile the full native APK with Vulkan GPU offload and `mmap` smart loading, push this repository to GitHub and run the included `.github/workflows/build-apk.yml` workflow."
+                    llamaBridge.loadFailureReason
+                        ?: "The bundled precompiled `llama.cpp` runtime could not load on this device architecture."
                 } else {
                     "No `.gguf` model is currently loaded. Open the **Models** tab, import a `.gguf` file via Storage Access Framework, and tap **Load** to begin on-device streaming inference."
                 }
@@ -390,19 +395,14 @@ class MainViewModel(
                 return@launch
             }
 
-            // Build prompt using standard ChatML template
-            val formattedPrompt = if (isNewConv) {
-                buildString {
-                    append("<|im_start|>system\n")
-                    append(cfg.systemPrompt.trim())
-                    append("<|im_end|>\n")
-                    append("<|im_start|>user\n")
-                    append(text)
-                    append("<|im_end|>\n<|im_start|>assistant\n")
-                }
-            } else {
-                "<|im_start|>user\n$text<|im_end|>\n<|im_start|>assistant\n"
-            }
+            // Build ChatML prompt from recent history with automatic context shifting
+            val formattedPrompt = buildChatMlPromptWithContextShift(
+                systemPrompt = cfg.systemPrompt.trim(),
+                history = priorHistory,
+                latestUserText = text,
+                contextSize = cfg.contextSize,
+                reservedGenTokens = cfg.maxTokens.coerceAtMost(cfg.contextSize / 3)
+            )
 
             // Pre-flight Memory Guard check
             val criticalReason = memoryGuard.checkCriticalAbortReason()
@@ -581,6 +581,43 @@ class MainViewModel(
         memoryGuard.setCriticalMarginMb(rec.criticalRamMarginMb)
         _engineStatus.update { it.copy(contextSize = rec.contextSize) }
         showBanner("Applied ${hardwareProfile.profileTier} auto-recommended defaults.")
+    }
+
+    private fun buildChatMlPromptWithContextShift(
+        systemPrompt: String,
+        history: List<MessageEntity>,
+        latestUserText: String,
+        contextSize: Int,
+        reservedGenTokens: Int
+    ): String {
+        val systemBlock = if (systemPrompt.isNotBlank()) {
+            "<|im_start|>system\n$systemPrompt<|im_end|>\n"
+        } else {
+            ""
+        }
+        val latestBlock = "<|im_start|>user\n$latestUserText<|im_end|>\n<|im_start|>assistant\n"
+        val charBudget = ((contextSize - reservedGenTokens).coerceAtLeast(256)) * 4
+        var usedChars = systemBlock.length + latestBlock.length
+
+        val keptTurns = ArrayDeque<String>()
+        for (msg in history.asReversed()) {
+            if (msg.content.isBlank()) continue
+            val role = if (msg.role == "assistant") "assistant" else "user"
+            val block = "<|im_start|>$role\n${msg.content.trim()}<|im_end|>\n"
+            if (usedChars + block.length > charBudget) {
+                break
+            }
+            keptTurns.addFirst(block)
+            usedChars += block.length
+        }
+
+        return buildString(usedChars) {
+            append(systemBlock)
+            for (turn in keptTurns) {
+                append(turn)
+            }
+            append(latestBlock)
+        }
     }
 
     override fun onCleared() {
