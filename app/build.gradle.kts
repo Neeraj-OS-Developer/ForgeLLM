@@ -50,7 +50,7 @@ android {
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
             "-DLLAMA_BUILD_SERVER=OFF",
-            "-DLLAMA_BUILD_COMMON=ON"
+            "-DLLAMA_BUILD_COMMON=OFF"
           )
           if (!vkHeadersDir.isNullOrBlank()) {
             cmakeArgs += "-DANDROID_VK_HEADERS_DIR=$vkHeadersDir"

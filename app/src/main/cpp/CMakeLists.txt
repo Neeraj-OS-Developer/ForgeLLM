@@ -25,7 +25,7 @@ endif()
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
@@ -78,7 +78,6 @@ add_library(forgellm_jni SHARED
 target_include_directories(forgellm_jni PRIVATE
     "${LLAMA_CPP_DIR}/include"
     "${LLAMA_CPP_DIR}/ggml/include"
-    "${LLAMA_CPP_DIR}/common"
 )
 
 find_library(LOG_LIB log)
@@ -86,7 +85,7 @@ find_library(ANDROID_LIB android)
 
 target_link_libraries(forgellm_jni PRIVATE
     llama
-    common
+    ggml
     ${LOG_LIB}
     ${ANDROID_LIB}
 )
