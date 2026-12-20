@@ -70,6 +70,7 @@ import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndigoOnContainer
 import com.example.ui.theme.IndigoSecondary
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceHigh
@@ -157,6 +158,7 @@ fun ThinkingBlockCard(
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
+    val appearance = LocalChatAppearance.current
     var expanded by remember(isStreamingThinking) { mutableStateOf(if (isStreamingThinking) true else initiallyExpanded) }
     var copied by remember { mutableStateOf(false) }
 
@@ -173,7 +175,7 @@ fun ThinkingBlockCard(
         color = SlateSurfaceHigh.copy(alpha = 0.50f),
         border = BorderStroke(
             width = 1.dp,
-            color = if (isStreamingThinking) IndigoSecondary.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f)
+            color = if (isStreamingThinking) appearance.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f)
         )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -194,13 +196,13 @@ fun ThinkingBlockCard(
                     Icon(
                         imageVector = Icons.Outlined.Psychology,
                         contentDescription = null,
-                        tint = IndigoSecondary,
+                        tint = appearance.accent,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = if (isStreamingThinking) "Thinking…" else "Thought Process",
                         style = MaterialTheme.typography.labelMedium.copy(
-                            color = if (isStreamingThinking) IndigoOnContainer else TextSecondary,
+                            color = if (isStreamingThinking) appearance.onContainer else TextSecondary,
                             fontWeight = FontWeight.SemiBold
                         ),
                         maxLines = 1,
@@ -247,7 +249,7 @@ fun ThinkingBlockCard(
                             .width(2.5.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(2.dp))
-                            .background(IndigoSecondary.copy(alpha = 0.65f))
+                            .background(appearance.accent.copy(alpha = 0.65f))
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     SelectionContainer(modifier = Modifier.weight(1f)) {
@@ -255,7 +257,8 @@ fun ThinkingBlockCard(
                             text = if (isStreamingThinking) "$thinkingText ▍" else thinkingText,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = TextSecondary,
-                                lineHeight = 19.sp
+                                fontSize = (12f * appearance.fontScale).sp,
+                                lineHeight = (19f * appearance.fontScale).sp
                             ),
                             softWrap = true,
                             overflow = TextOverflow.Clip,
@@ -285,6 +288,9 @@ fun MarkdownText(
     isStreaming: Boolean = false
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val appearance = LocalChatAppearance.current
+    val scale = appearance.fontScale
+    val accent = appearance.accent
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -294,14 +300,18 @@ fun MarkdownText(
             val appendCursor = isStreaming && index == blocks.lastIndex
             when (block) {
                 is MdBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                    val (style, baseSize, baseLine) = when (block.level) {
+                        1 -> Triple(MaterialTheme.typography.titleLarge, 18f, 24f)
+                        2 -> Triple(MaterialTheme.typography.titleMedium, 15f, 22f)
+                        else -> Triple(MaterialTheme.typography.titleSmall, 13f, 18f)
                     }
                     Text(
-                        text = formatInlineMarkdown(block.text, appendCursor),
-                        style = style.copy(color = TextPrimary),
+                        text = formatInlineMarkdown(block.text, appendCursor, accent, scale),
+                        style = style.copy(
+                            color = TextPrimary,
+                            fontSize = (baseSize * scale).sp,
+                            lineHeight = (baseLine * scale).sp
+                        ),
                         softWrap = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -309,10 +319,11 @@ fun MarkdownText(
                 is MdBlock.Paragraph -> {
                     SelectionContainer(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = formatInlineMarkdown(block.text, appendCursor),
+                            text = formatInlineMarkdown(block.text, appendCursor, accent, scale),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 color = TextPrimary,
-                                lineHeight = 22.sp
+                                fontSize = (14f * scale).sp,
+                                lineHeight = (22f * scale).sp
                             ),
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth()
@@ -330,15 +341,17 @@ fun MarkdownText(
                         Text(
                             text = "•",
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                color = MintPrimary,
+                                color = accent,
+                                fontSize = (14f * scale).sp,
                                 fontWeight = FontWeight.Bold
                             )
                         )
                         Text(
-                            text = formatInlineMarkdown(block.text, appendCursor),
+                            text = formatInlineMarkdown(block.text, appendCursor, accent, scale),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 color = TextPrimary,
-                                lineHeight = 21.sp
+                                fontSize = (14f * scale).sp,
+                                lineHeight = (21f * scale).sp
                             ),
                             softWrap = true,
                             modifier = Modifier.weight(1f)
@@ -356,16 +369,17 @@ fun MarkdownText(
                         Text(
                             text = "${block.number}.",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                color = MintPrimary,
-                                fontSize = 12.sp
+                                color = accent,
+                                fontSize = (12f * scale).sp
                             ),
                             modifier = Modifier.padding(top = 3.dp)
                         )
                         Text(
-                            text = formatInlineMarkdown(block.text, appendCursor),
+                            text = formatInlineMarkdown(block.text, appendCursor, accent, scale),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 color = TextPrimary,
-                                lineHeight = 21.sp
+                                fontSize = (14f * scale).sp,
+                                lineHeight = (21f * scale).sp
                             ),
                             softWrap = true,
                             modifier = Modifier.weight(1f)
@@ -384,14 +398,15 @@ fun MarkdownText(
                             modifier = Modifier
                                 .width(3.dp)
                                 .fillMaxHeight()
-                                .background(MintPrimary)
+                                .background(accent)
                         )
                         Text(
-                            text = formatInlineMarkdown(block.text, appendCursor),
+                            text = formatInlineMarkdown(block.text, appendCursor, accent, scale),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 color = TextSecondary,
                                 fontStyle = FontStyle.Italic,
-                                lineHeight = 21.sp
+                                fontSize = (14f * scale).sp,
+                                lineHeight = (21f * scale).sp
                             ),
                             softWrap = true,
                             modifier = Modifier
@@ -419,6 +434,7 @@ fun MarkdownText(
 @Composable
 private fun CodeBlockCard(language: String, code: String) {
     val clipboard = LocalClipboardManager.current
+    val appearance = LocalChatAppearance.current
     var copied by remember { mutableStateOf(false) }
     var wrapLines by remember { mutableStateOf(false) }
 
@@ -455,7 +471,7 @@ private fun CodeBlockCard(language: String, code: String) {
                     Text(
                         text = language.ifBlank { "code" }.uppercase(),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = MintPrimary,
+                            color = appearance.accent,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.8.sp
@@ -478,7 +494,7 @@ private fun CodeBlockCard(language: String, code: String) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.WrapText,
                             contentDescription = if (wrapLines) "Disable line wrap" else "Wrap long code lines",
-                            tint = if (wrapLines) MintPrimary else TextMuted,
+                            tint = if (wrapLines) appearance.accent else TextMuted,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -514,8 +530,8 @@ private fun CodeBlockCard(language: String, code: String) {
                     Text(
                         text = highlighted,
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = (12f * appearance.fontScale).sp,
+                        lineHeight = (18f * appearance.fontScale).sp,
                         color = TextPrimary,
                         softWrap = wrapLines
                     )
@@ -612,7 +628,12 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
     return blocks
 }
 
-private fun formatInlineMarkdown(text: String, appendCursor: Boolean): AnnotatedString =
+private fun formatInlineMarkdown(
+    text: String,
+    appendCursor: Boolean,
+    accent: Color = MintPrimary,
+    fontScale: Float = 1.0f
+): AnnotatedString =
     buildAnnotatedString {
         var i = 0
         while (i < text.length) {
@@ -635,8 +656,8 @@ private fun formatInlineMarkdown(text: String, appendCursor: Boolean): Annotated
                         withStyle(
                             SpanStyle(
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 12.sp,
-                                color = MintPrimary,
+                                fontSize = (12f * fontScale).sp,
+                                color = accent,
                                 background = CodeBackground
                             )
                         ) {
@@ -667,7 +688,7 @@ private fun formatInlineMarkdown(text: String, appendCursor: Boolean): Annotated
             }
         }
         if (appendCursor) {
-            withStyle(SpanStyle(color = MintPrimary, fontWeight = FontWeight.Bold)) {
+            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) {
                 append(" ▍")
             }
         }

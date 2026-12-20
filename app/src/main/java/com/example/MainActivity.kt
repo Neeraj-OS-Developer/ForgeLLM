@@ -51,8 +51,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -66,7 +68,9 @@ import com.example.data.model.AppScreen
 import com.example.ui.MainViewModel
 import com.example.ui.components.ChatHistoryDrawerSheet
 import com.example.ui.components.LiveTelemetryBar
+import com.example.ui.components.ModelSelectorDialog
 import com.example.ui.components.PromptTemplateDrawerSheet
+import com.example.ui.components.SystemPromptSettingsDialog
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.SettingsScreen
@@ -80,6 +84,7 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.VoidBlack
+import com.example.ui.theme.resolveChatAppearance
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -96,7 +101,15 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
-            ForgeLlmTheme {
+            val configForTheme by viewModel.engineConfig.collectAsStateWithLifecycle()
+            val chatAppearance = remember(
+                configForTheme.bubbleAccentPreset,
+                configForTheme.customBubbleAccentHex,
+                configForTheme.fontScale
+            ) {
+                resolveChatAppearance(configForTheme)
+            }
+            ForgeLlmTheme(chatAppearance = chatAppearance) {
                 ForgeLlmRoot(viewModel = viewModel)
             }
         }
@@ -110,9 +123,12 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val templateDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
+    var showModelSelector by remember { mutableStateOf(false) }
+    var showPromptSettings by remember { mutableStateOf(false) }
 
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
-    val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val searchedConversations by viewModel.searchedConversations.collectAsStateWithLifecycle()
+    val historySearchQuery by viewModel.historySearchQuery.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
     val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
@@ -156,8 +172,10 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
         scrimColor = Color.Black.copy(alpha = 0.65f),
         drawerContent = {
             ChatHistoryDrawerSheet(
-                conversations = conversations,
+                conversations = searchedConversations,
+                searchQuery = historySearchQuery,
                 activeConversationId = activeConversationId,
+                onSearchQueryChange = viewModel::updateHistorySearchQuery,
                 onNewChat = {
                     viewModel.startNewChat()
                     viewModel.navigateTo(AppScreen.CHAT)
@@ -313,6 +331,9 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                             onOpenDrawer = {
                                 scope.launch { drawerState.open() }
                             },
+                            onOpenModelSelector = {
+                                showModelSelector = true
+                            },
                             onOpenTemplateLibrary = {
                                 scope.launch { templateDrawerState.open() }
                             }
@@ -334,7 +355,7 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onToggleThinkMode = viewModel::toggleThinkMode,
                                         onToggleResearchMode = viewModel::toggleResearchMode,
                                         onOpenTemplateLibrary = {
-                                            scope.launch { templateDrawerState.open() }
+                                            showPromptSettings = true
                                         },
                                         onGoToModels = { viewModel.navigateTo(AppScreen.MODELS) },
                                         onGoToSettings = { viewModel.navigateTo(AppScreen.SETTINGS) }
@@ -368,6 +389,10 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onTopPChange = viewModel::updateTopP,
                                         onTopKChange = viewModel::updateTopK,
                                         onCriticalRamMarginChange = viewModel::updateCriticalRamMargin,
+                                        onBubbleAccentPresetChange = viewModel::updateBubbleAccentPreset,
+                                        onCustomBubbleAccentHexChange = viewModel::updateCustomBubbleAccentHex,
+                                        onFontScaleChange = viewModel::updateFontScale,
+                                        onResetAppearance = viewModel::resetAppearanceSettings,
                                         onResetRecommended = viewModel::resetToRecommendedSettings,
                                         onBack = { viewModel.navigateTo(AppScreen.CHAT) }
                                     )
@@ -381,6 +406,31 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
             }
         }
         }
+    }
+
+    if (showModelSelector) {
+        ModelSelectorDialog(
+            models = models,
+            engineStatus = engineStatus,
+            engineConfig = engineConfig,
+            ramTelemetry = ramTelemetry,
+            onSelectModel = viewModel::loadModel,
+            onUnloadModel = viewModel::unloadModel,
+            onManageModels = { viewModel.navigateTo(AppScreen.MODELS) },
+            onDismiss = { showModelSelector = false }
+        )
+    }
+
+    if (showPromptSettings) {
+        SystemPromptSettingsDialog(
+            engineConfig = engineConfig,
+            promptTemplates = promptTemplates,
+            onApply = viewModel::updateSystemPromptSettings,
+            onOpenTemplateLibrary = {
+                scope.launch { templateDrawerState.open() }
+            },
+            onDismiss = { showPromptSettings = false }
+        )
     }
 }
 

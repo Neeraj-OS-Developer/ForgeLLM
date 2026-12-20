@@ -43,11 +43,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BubbleAccentPreset
 import com.example.data.model.EngineConfig
 import com.example.data.model.HardwareProfile
 import com.example.data.model.KvCacheType
 import com.example.data.model.RamTelemetry
 import com.example.ui.EngineStatus
+import com.example.ui.components.AppearanceSettingsCard
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndigoContainer
@@ -80,6 +82,10 @@ fun SettingsScreen(
     onTopPChange: (Float) -> Unit,
     onTopKChange: (Int) -> Unit,
     onCriticalRamMarginChange: (Int) -> Unit,
+    onBubbleAccentPresetChange: (BubbleAccentPreset) -> Unit,
+    onCustomBubbleAccentHexChange: (String) -> Unit,
+    onFontScaleChange: (Float) -> Unit,
+    onResetAppearance: () -> Unit,
     onResetRecommended: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -115,6 +121,17 @@ fun SettingsScreen(
                     ramTelemetry = ramTelemetry,
                     engineStatus = engineStatus,
                     onResetRecommended = onResetRecommended
+                )
+            }
+
+            // Appearance & Readability (bubble accent color + chat font scaling)
+            item {
+                AppearanceSettingsCard(
+                    config = config,
+                    onBubbleAccentPresetChange = onBubbleAccentPresetChange,
+                    onCustomBubbleAccentHexChange = onCustomBubbleAccentHexChange,
+                    onFontScaleChange = onFontScaleChange,
+                    onResetAppearance = onResetAppearance
                 )
             }
 

@@ -97,6 +97,7 @@ import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndigoContainer
 import com.example.ui.theme.IndigoOnContainer
 import com.example.ui.theme.IndigoSecondary
+import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.SlateSurface
@@ -130,6 +131,7 @@ fun ChatScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val appearance = LocalChatAppearance.current
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -350,7 +352,7 @@ fun ChatScreen(
                         elevation = 18.dp,
                         shape = composerShape,
                         ambientColor = Color.Black.copy(alpha = 0.65f),
-                        spotColor = IndigoSecondary.copy(alpha = 0.18f)
+                        spotColor = appearance.accent.copy(alpha = 0.22f)
                     )
                     .clip(composerShape)
                     .background(
@@ -422,12 +424,13 @@ fun ChatScreen(
                             unfocusedIndicatorColor = Color.Transparent,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary,
-                            cursorColor = MintPrimary
+                            cursorColor = appearance.accent
                         ),
                         maxLines = 5,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = TextPrimary,
-                            lineHeight = 21.sp
+                            fontSize = (14f * appearance.fontScale).sp,
+                            lineHeight = (21f * appearance.fontScale).sp
                         )
                     )
 
@@ -550,12 +553,13 @@ private fun GlassModePill(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val appearance = LocalChatAppearance.current
     val pillShape = RoundedCornerShape(50.dp)
     val bgBrush = if (active) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF4278FF).copy(alpha = 0.30f),
-                Color(0xFF2B52C7).copy(alpha = 0.22f)
+                appearance.accent.copy(alpha = 0.30f),
+                appearance.accent.copy(alpha = 0.18f)
             )
         )
     } else {
@@ -566,8 +570,8 @@ private fun GlassModePill(
             )
         )
     }
-    val borderColor = if (active) Color(0xFF6FA0FF).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f)
-    val contentColor = if (active) Color(0xFF9EC0FF) else TextSecondary
+    val borderColor = if (active) appearance.accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f)
+    val contentColor = if (active) appearance.onContainer else TextSecondary
 
     Box(
         modifier = Modifier
@@ -577,7 +581,7 @@ private fun GlassModePill(
             .border(1.dp, borderColor, pillShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = IndigoSecondary),
+                indication = ripple(bounded = true, color = appearance.accent),
                 onClick = onClick
             )
             .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -820,6 +824,7 @@ private fun MessageRow(
     isStreaming: Boolean
 ) {
     val clipboard = LocalClipboardManager.current
+    val appearance = LocalChatAppearance.current
     var copiedText by remember { mutableStateOf(false) }
 
     LaunchedEffect(copiedText) {
@@ -842,16 +847,17 @@ private fun MessageRow(
                         bottomStart = 20.dp,
                         bottomEnd = 6.dp
                     ),
-                    color = IndigoContainer.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, IndigoSecondary.copy(alpha = 0.35f)),
+                    color = appearance.container.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, appearance.border),
                     modifier = Modifier.widthIn(max = 310.dp)
                 ) {
                     SelectionContainer {
                         Text(
                             text = message.content,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                color = IndigoOnContainer,
-                                lineHeight = 21.sp
+                                color = appearance.onContainer,
+                                fontSize = (14f * appearance.fontScale).sp,
+                                lineHeight = (21f * appearance.fontScale).sp
                             ),
                             softWrap = true,
                             overflow = TextOverflow.Clip,
@@ -922,7 +928,11 @@ private fun MessageRow(
                             if (parsed.answerMarkdown.isEmpty() && isStreaming) {
                                 Text(
                                     text = "Thinking… ▍",
-                                    style = MaterialTheme.typography.bodyMedium.copy(color = MintPrimary)
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = appearance.accent,
+                                        fontSize = (14f * appearance.fontScale).sp,
+                                        lineHeight = (21f * appearance.fontScale).sp
+                                    )
                                 )
                             } else {
                                 MarkdownText(

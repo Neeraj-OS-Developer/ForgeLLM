@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -33,18 +35,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ConversationEntity
-import com.example.ui.theme.CoralCritical
+import com.example.data.local.ConversationSearchResult
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.IndigoSecondary
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.SlateSurface
@@ -57,12 +63,16 @@ import com.example.ui.util.FormatUtils
 
 @Composable
 fun ChatHistoryDrawerSheet(
-    conversations: List<ConversationEntity>,
+    conversations: List<ConversationSearchResult>,
+    searchQuery: String,
     activeConversationId: Long?,
+    onSearchQueryChange: (String) -> Unit,
     onNewChat: () -> Unit,
     onSelectConversation: (ConversationEntity) -> Unit,
     onDeleteConversation: (Long) -> Unit
 ) {
+    val isSearching = searchQuery.isNotBlank()
+
     ModalDrawerSheet(
         drawerContainerColor = SlateSurface,
         drawerContentColor = TextPrimary,
@@ -104,11 +114,14 @@ fun ChatHistoryDrawerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Button(
                 onClick = onNewChat,
-                modifier = Modifier.fillMaxWidth().testTag("drawer_new_chat_button"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("drawer_new_chat_button"),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MintPrimary,
@@ -124,12 +137,70 @@ fun ChatHistoryDrawerSheet(
                 Text("New Session", fontWeight = FontWeight.SemiBold)
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = HairlineBorder)
             Spacer(modifier = Modifier.height(12.dp))
 
+            // Room SQLite search bar (titles, model names & past message contents)
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = {
+                    Text(
+                        text = "Search sessions or messages...",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextMuted),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (isSearching) MintPrimary else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.testTag("clear_history_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = VoidBlack.copy(alpha = 0.65f),
+                    unfocusedContainerColor = VoidBlack.copy(alpha = 0.45f),
+                    focusedBorderColor = MintPrimary.copy(alpha = 0.65f),
+                    unfocusedBorderColor = HairlineBorder,
+                    cursorColor = MintPrimary,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("history_search_input")
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = HairlineBorder)
+            Spacer(modifier = Modifier.height(10.dp))
+
             Text(
-                text = "SAVED SESSIONS (${conversations.size})",
+                text = if (isSearching) {
+                    "MATCHING SESSIONS (${conversations.size})"
+                } else {
+                    "SAVED SESSIONS (${conversations.size})"
+                },
                 style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -143,14 +214,20 @@ fun ChatHistoryDrawerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                        imageVector = if (isSearching) Icons.Rounded.Search else Icons.Outlined.ChatBubbleOutline,
                         contentDescription = null,
                         tint = TextMuted,
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
-                        text = "No saved conversations yet",
-                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                        text = if (isSearching) {
+                            "No matches for \"$searchQuery\""
+                        } else {
+                            "No saved conversations yet"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             } else {
@@ -158,8 +235,15 @@ fun ChatHistoryDrawerSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(conversations, key = { it.id }) { conv ->
+                    items(conversations, key = { it.conversation.id }) { result ->
+                        val conv = result.conversation
                         val isActive = conv.id == activeConversationId
+                        val snippet = if (isSearching && !result.matchedSnippet.isNullOrBlank()) {
+                            result.matchedSnippet.replace("\n", " ").trim()
+                        } else {
+                            null
+                        }
+
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -188,6 +272,18 @@ fun ChatHistoryDrawerSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (snippet != null) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "“$snippet”",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = IndigoSecondary,
+                                                fontStyle = FontStyle.Italic
+                                            ),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = "${conv.modelName} · ${FormatUtils.formatRelativeTime(conv.updatedAt)}",

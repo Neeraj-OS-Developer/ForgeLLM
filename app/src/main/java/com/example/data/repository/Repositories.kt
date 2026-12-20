@@ -3,11 +3,13 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.local.ChatDao
 import com.example.data.local.ConversationEntity
+import com.example.data.local.ConversationSearchResult
 import com.example.data.local.MessageEntity
 import com.example.data.local.ModelDao
 import com.example.data.local.ModelEntity
 import com.example.data.local.PromptTemplateDao
 import com.example.data.local.PromptTemplateEntity
+import com.example.data.model.BubbleAccentPreset
 import com.example.data.model.EngineConfig
 import com.example.data.model.GgufMetadata
 import com.example.data.model.HardwareProfile
@@ -22,6 +24,14 @@ import java.io.File
 class ChatRepository(private val chatDao: ChatDao) {
 
     val conversations: Flow<List<ConversationEntity>> = chatDao.observeConversations()
+
+    fun searchConversations(rawQuery: String): Flow<List<ConversationSearchResult>> {
+        val escaped = rawQuery
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        return chatDao.searchConversations(escaped)
+    }
 
     fun observeMessages(conversationId: Long): Flow<List<MessageEntity>> =
         chatDao.observeMessages(conversationId)
@@ -199,7 +209,13 @@ class SettingsRepository(
                 ?: SystemPromptPresets.DEFAULT.prompt,
             autoScrollEnabled = prefs.getBoolean(KEY_AUTO_SCROLL, false),
             thinkModeEnabled = prefs.getBoolean(KEY_THINK_MODE, false),
-            researchModeEnabled = prefs.getBoolean(KEY_RESEARCH_MODE, false)
+            researchModeEnabled = prefs.getBoolean(KEY_RESEARCH_MODE, false),
+            bubbleAccentPreset = BubbleAccentPreset.fromStorageKey(
+                prefs.getString(KEY_BUBBLE_ACCENT_PRESET, BubbleAccentPreset.INDIGO.storageKey)
+            ),
+            customBubbleAccentHex = prefs.getString(KEY_CUSTOM_BUBBLE_ACCENT_HEX, "#38BDF8")
+                ?.takeIf { it.matches(HEX_COLOR_REGEX) } ?: "#38BDF8",
+            fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.80f, 1.40f)
         )
     }
 
@@ -214,7 +230,10 @@ class SettingsRepository(
             systemPrompt = _config.value.systemPrompt,
             autoScrollEnabled = _config.value.autoScrollEnabled,
             thinkModeEnabled = _config.value.thinkModeEnabled,
-            researchModeEnabled = _config.value.researchModeEnabled
+            researchModeEnabled = _config.value.researchModeEnabled,
+            bubbleAccentPreset = _config.value.bubbleAccentPreset,
+            customBubbleAccentHex = _config.value.customBubbleAccentHex,
+            fontScale = _config.value.fontScale
         )
         _config.value = rec
         persist(rec)
@@ -240,10 +259,14 @@ class SettingsRepository(
             .putBoolean(KEY_AUTO_SCROLL, cfg.autoScrollEnabled)
             .putBoolean(KEY_THINK_MODE, cfg.thinkModeEnabled)
             .putBoolean(KEY_RESEARCH_MODE, cfg.researchModeEnabled)
+            .putString(KEY_BUBBLE_ACCENT_PRESET, cfg.bubbleAccentPreset.storageKey)
+            .putString(KEY_CUSTOM_BUBBLE_ACCENT_HEX, cfg.customBubbleAccentHex)
+            .putFloat(KEY_FONT_SCALE, cfg.fontScale.coerceIn(0.80f, 1.40f))
             .apply()
     }
 
     private companion object {
+        val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
         const val KEY_INITIALIZED = "initialized"
         const val KEY_CTX = "n_ctx"
         const val KEY_BATCH = "n_batch"
@@ -262,5 +285,8 @@ class SettingsRepository(
         const val KEY_AUTO_SCROLL = "auto_scroll_enabled"
         const val KEY_THINK_MODE = "think_mode_enabled"
         const val KEY_RESEARCH_MODE = "research_mode_enabled"
+        const val KEY_BUBBLE_ACCENT_PRESET = "bubble_accent_preset"
+        const val KEY_CUSTOM_BUBBLE_ACCENT_HEX = "custom_bubble_accent_hex"
+        const val KEY_FONT_SCALE = "font_scale"
     }
 }

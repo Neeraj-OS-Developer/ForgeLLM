@@ -1,16 +1,41 @@
 package com.example.data.local
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class ConversationSearchResult(
+    @Embedded val conversation: ConversationEntity,
+    val matchedSnippet: String? = null
+)
+
 @Dao
 interface ChatDao {
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
+
+    @Query(
+        """
+        SELECT c.*, (
+            SELECT m.content FROM messages m
+            WHERE m.conversationId = c.id AND m.content LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+            ORDER BY m.timestamp DESC LIMIT 1
+        ) AS matchedSnippet
+        FROM conversations c
+        WHERE c.title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR c.modelName LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.conversationId = c.id AND m.content LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           )
+        ORDER BY c.updatedAt DESC
+        """
+    )
+    fun searchConversations(escapedQuery: String): Flow<List<ConversationSearchResult>>
 
     @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
     suspend fun getConversation(id: Long): ConversationEntity?

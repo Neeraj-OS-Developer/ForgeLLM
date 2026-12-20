@@ -8,10 +8,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.local.ConversationEntity
+import com.example.data.local.ConversationSearchResult
 import com.example.data.local.MessageEntity
 import com.example.data.local.ModelEntity
 import com.example.data.local.PromptTemplateEntity
 import com.example.data.model.AppScreen
+import com.example.data.model.BubbleAccentPreset
 import com.example.data.model.EngineConfig
 import com.example.data.model.HardwareProfile
 import com.example.data.model.ImportProgress
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -78,8 +81,29 @@ class MainViewModel(
     private val _activeConversationId = MutableStateFlow<Long?>(null)
     val activeConversationId: StateFlow<Long?> = _activeConversationId.asStateFlow()
 
+    private val _historySearchQuery = MutableStateFlow("")
+    val historySearchQuery: StateFlow<String> = _historySearchQuery.asStateFlow()
+
     val conversations: StateFlow<List<ConversationEntity>> = chatRepo.conversations
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val searchedConversations: StateFlow<List<ConversationSearchResult>> = _historySearchQuery
+        .flatMapLatest { raw ->
+            val q = raw.trim()
+            if (q.isEmpty()) {
+                chatRepo.conversations.map { list ->
+                    list.map { ConversationSearchResult(conversation = it, matchedSnippet = null) }
+                }
+            } else {
+                chatRepo.searchConversations(q)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun updateHistorySearchQuery(query: String) {
+        _historySearchQuery.value = query
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeMessages: StateFlow<List<MessageEntity>> = _activeConversationId
@@ -579,6 +603,27 @@ class MainViewModel(
         settingsRepo.update { it.copy(topK = topK.coerceIn(1, 100)) }
     }
 
+    fun updateSystemPromptSettings(
+        systemPrompt: String,
+        temperature: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        maxTokens: Int
+    ) {
+        settingsRepo.update {
+            it.copy(
+                systemPrompt = systemPrompt.ifBlank { it.systemPrompt },
+                temperature = temperature.coerceIn(0f, 2f),
+                topP = topP.coerceIn(0.05f, 1f),
+                topK = topK.coerceIn(1, 100),
+                repeatPenalty = repeatPenalty.coerceIn(1.0f, 1.5f),
+                maxTokens = maxTokens.coerceIn(128, 4096)
+            )
+        }
+        showBanner("Updated system prompt & sampling settings")
+    }
+
     fun updateCriticalRamMargin(marginMb: Int) {
         val safe = marginMb.coerceIn(256, 2048)
         settingsRepo.update { it.copy(criticalRamMarginMb = safe) }
@@ -599,6 +644,37 @@ class MainViewModel(
     fun toggleResearchMode() {
         val next = !engineConfig.value.researchModeEnabled
         settingsRepo.update { it.copy(researchModeEnabled = next) }
+    }
+
+    fun updateBubbleAccentPreset(preset: BubbleAccentPreset) {
+        settingsRepo.update { it.copy(bubbleAccentPreset = preset) }
+    }
+
+    fun updateCustomBubbleAccentHex(hex: String) {
+        val normalized = if (hex.startsWith("#")) hex.uppercase() else "#${hex.uppercase()}"
+        if (!normalized.matches(Regex("^#[0-9A-F]{6}$"))) return
+        settingsRepo.update {
+            it.copy(
+                bubbleAccentPreset = BubbleAccentPreset.CUSTOM,
+                customBubbleAccentHex = normalized
+            )
+        }
+    }
+
+    fun updateFontScale(scale: Float) {
+        val safe = (kotlin.math.round(scale * 20f) / 20f).coerceIn(0.80f, 1.40f)
+        settingsRepo.update { it.copy(fontScale = safe) }
+    }
+
+    fun resetAppearanceSettings() {
+        settingsRepo.update {
+            it.copy(
+                bubbleAccentPreset = BubbleAccentPreset.INDIGO,
+                customBubbleAccentHex = "#38BDF8",
+                fontScale = 1.0f
+            )
+        }
+        showBanner("Appearance reset to default.")
     }
 
     fun resetToRecommendedSettings() {

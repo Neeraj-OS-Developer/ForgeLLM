@@ -30,6 +30,25 @@ enum class KvCacheType(
     }
 }
 
+enum class BubbleAccentPreset(
+    val label: String,
+    val accentHex: String,
+    val storageKey: String
+) {
+    INDIGO("Indigo", "#6C8CFF", "indigo"),
+    MINT("Mint", "#39E5B6", "mint"),
+    CYAN("Cyan", "#38BDF8", "cyan"),
+    VIOLET("Violet", "#A78BFA", "violet"),
+    AMBER("Amber", "#FBBF24", "amber"),
+    ROSE("Rose", "#FB7185", "rose"),
+    CUSTOM("Custom", "#6C8CFF", "custom");
+
+    companion object {
+        fun fromStorageKey(key: String?): BubbleAccentPreset =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: INDIGO
+    }
+}
+
 data class EngineConfig(
     val contextSize: Int = 2048,
     val batchSize: Int = 256,
@@ -47,7 +66,10 @@ data class EngineConfig(
     val systemPrompt: String = SystemPromptPresets.DEFAULT.prompt,
     val autoScrollEnabled: Boolean = false,
     val thinkModeEnabled: Boolean = false,
-    val researchModeEnabled: Boolean = false
+    val researchModeEnabled: Boolean = false,
+    val bubbleAccentPreset: BubbleAccentPreset = BubbleAccentPreset.INDIGO,
+    val customBubbleAccentHex: String = "#38BDF8",
+    val fontScale: Float = 1.0f
 )
 
 enum class SystemPromptPresets(val title: String, val badge: String, val prompt: String) {
