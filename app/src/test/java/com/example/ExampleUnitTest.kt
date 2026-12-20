@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.ModelCapabilities
 import com.example.ui.components.parseAssistantMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,5 +39,45 @@ class ExampleUnitTest {
     assertTrue(parsed.isThinkingInProgress)
     assertEquals("Checking edge cases for empty input", parsed.thinkingText)
     assertEquals("", parsed.answerMarkdown)
+  }
+
+  @Test
+  fun attachmentButtonStrictlyDisabledUnlessVerifiedEndToEnd() {
+    // No model loaded
+    assertFalse(ModelCapabilities().canAttachAnyMedia)
+
+    // Loaded but still probing
+    assertFalse(
+      ModelCapabilities(isModelLoaded = true, isProbed = false, supportsImage = true).canAttachAnyMedia
+    )
+
+    // Text-only probed model
+    assertFalse(
+      ModelCapabilities(isModelLoaded = true, isProbed = true, supportsText = true).canAttachAnyMedia
+    )
+
+    // Vision model without runtime multimodal API
+    val blockedVision = ModelCapabilities(
+      isModelLoaded = true,
+      isProbed = true,
+      supportsText = true,
+      modelDeclaresVision = true,
+      runtimeSupportsMultimodal = false,
+      supportsImage = false
+    )
+    assertFalse(blockedVision.canAttachAnyMedia)
+    assertTrue(blockedVision.disabledAttachmentReason.contains("multimodal", ignoreCase = true))
+
+    // Verified end-to-end vision support
+    assertTrue(
+      ModelCapabilities(
+        isModelLoaded = true,
+        isProbed = true,
+        supportsText = true,
+        modelDeclaresVision = true,
+        runtimeSupportsMultimodal = true,
+        supportsImage = true
+      ).canAttachAnyMedia
+    )
   }
 }

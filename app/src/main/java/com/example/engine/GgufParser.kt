@@ -15,8 +15,22 @@ import java.nio.ByteOrder
  */
 object GgufParser {
 
+    data class GgufCapabilityScan(
+        val architecture: String = "unknown",
+        val modelName: String = "",
+        val hasVisionMetadata: Boolean = false,
+        val hasVideoMetadata: Boolean = false,
+        val hasAudioMetadata: Boolean = false,
+        val hasFileMetadata: Boolean = false,
+        val hasThinkingTemplate: Boolean = false,
+        val hasToolCallTemplate: Boolean = false,
+        val mmprojFileName: String? = null,
+        val detectedSignals: List<String> = emptyList()
+    )
+
     private const val GGUF_MAGIC = 0x46554747 // "GGUF" little-endian
     private const val MAX_METADATA_KV_SCAN = 256
+    private const val MAX_CAPABILITY_KV_SCAN = 512
     private const val MAX_STRING_BYTES = 16_384
     private const val MAX_ARRAY_ELEMENTS_TO_SKIP = 512_000L
 
@@ -103,6 +117,156 @@ object GgufParser {
         }.getOrElse {
             fallbackMetadata(fallbackName, fallbackQuant, fileSize)
         }
+    }
+
+    /**
+     * Deep metadata & companion-projector scan for backend capability probing.
+     * Reads only GGUF header metadata (never tensor weights) and checks sibling mmproj files.
+     */
+    fun scanCapabilities(file: File): GgufCapabilityScan {
+        val lowerName = file.name.lowercase()
+        val signals = mutableListOf<String>()
+        var arch = ""
+        var modelName = file.nameWithoutExtension
+        var chatTemplate = ""
+        var description = ""
+        var visionKeyHit = false
+        var videoKeyHit = false
+        var audioKeyHit = false
+        var fileKeyHit = false
+
+        runCatching {
+            BufferedInputStream(FileInputStream(file), 64 * 1024).use { stream ->
+                val magic = readIntLE(stream)
+                if (magic != GGUF_MAGIC) return@use
+
+                val version = readIntLE(stream)
+                if (version >= 2) readLongLE(stream) else readIntLE(stream).toLong()
+                val kvCount = if (version >= 2) readLongLE(stream) else readIntLE(stream).toLong()
+                val limit = kvCount.coerceIn(0L, MAX_CAPABILITY_KV_SCAN.toLong()).toInt()
+
+                for (i in 0 until limit) {
+                    val key = readGgufString(stream, version) ?: break
+                    val lowerKey = key.lowercase()
+                    val type = readIntLE(stream)
+
+                    if (lowerKey.startsWith("clip.vision.") ||
+                        lowerKey.startsWith("vision.") ||
+                        lowerKey.startsWith("llava.") ||
+                        lowerKey.startsWith("qwen2vl.") ||
+                        lowerKey.startsWith("mllama.vision.") ||
+                        lowerKey.contains(".vision.") ||
+                        lowerKey.contains("mmproj")
+                    ) {
+                        visionKeyHit = true
+                        if (signals.size < 8) signals.add("kv:$key")
+                    }
+                    if (lowerKey.contains(".video.") || lowerKey.startsWith("video.")) {
+                        videoKeyHit = true
+                        if (signals.size < 8) signals.add("kv:$key")
+                    }
+                    if (lowerKey.startsWith("clip.audio.") ||
+                        lowerKey.startsWith("audio.") ||
+                        lowerKey.startsWith("whisper.") ||
+                        lowerKey.contains(".audio.")
+                    ) {
+                        audioKeyHit = true
+                        if (signals.size < 8) signals.add("kv:$key")
+                    }
+                    if (lowerKey.contains(".document.") || lowerKey.contains(".file_input.")) {
+                        fileKeyHit = true
+                        if (signals.size < 8) signals.add("kv:$key")
+                    }
+
+                    val keepValue = lowerKey == "general.architecture" ||
+                        lowerKey == "general.name" ||
+                        lowerKey == "general.description" ||
+                        lowerKey == "tokenizer.chat_template"
+
+                    val value = readGgufValue(stream, type, version, store = keepValue)
+                    if (keepValue && value is String) {
+                        when (lowerKey) {
+                            "general.architecture" -> arch = value.lowercase()
+                            "general.name" -> modelName = value
+                            "general.description" -> description = value.lowercase()
+                            "tokenizer.chat_template" -> chatTemplate = value.lowercase()
+                        }
+                    }
+
+                    if (lowerKey.startsWith("tokenizer.ggml.tokens") && arch.isNotEmpty() && chatTemplate.isNotEmpty()) {
+                        break
+                    }
+                }
+            }
+        }
+
+        // Check for companion mmproj projector file in the same directory
+        val mmprojMatch = runCatching {
+            val baseStem = file.nameWithoutExtension
+                .lowercase()
+                .replace(Regex("(iq[1-4]_[a-z0-9]+|q[2-8]_k_[sml]|q[2-8]_k|q[4-8]_0|q[4-8]_1|bf16|f16|f32)"), "")
+                .trim('-', '_', ' ')
+            file.parentFile?.listFiles()?.firstOrNull { sibling ->
+                val sibName = sibling.name.lowercase()
+                sibling.isFile &&
+                    sibName.endsWith(".gguf") &&
+                    sibName.contains("mmproj") &&
+                    sibling.absolutePath != file.absolutePath &&
+                    (baseStem.length < 4 || sibName.contains(baseStem.take(10)))
+            }?.name
+        }.getOrNull()
+
+        if (mmprojMatch != null) {
+            visionKeyHit = true
+            signals.add("projector:$mmprojMatch")
+        }
+
+        val combinedText = "$arch ${modelName.lowercase()} $lowerName $description"
+        val visionArchHints = listOf(
+            "llava", "qwen2vl", "qwen2_5_vl", "qwen2.5-vl", "qwen-vl",
+            "gemma3", "gemma-3", "minicpm-v", "minicpmv", "pixtral", "mllama",
+            "internvl", "smolvlm", "moondream", "clip", "vision"
+        )
+        val videoHints = listOf("video-llava", "llava-video", "qwen2vl", "qwen2.5-vl", "qwen2_5_vl", "internvideo")
+        val audioHints = listOf("whisper", "qwen2-audio", "qwen2audio", "ultravox", "voxtral", "omni")
+        val thinkingHints = listOf("deepseek-r1", "r1-", "qwq", "qwen3", "thinking", "reasoning")
+
+        val templateHasImage = chatTemplate.contains("<image>") ||
+            chatTemplate.contains("<|image|>") ||
+            chatTemplate.contains("<|vision_start|>") ||
+            chatTemplate.contains("[img]") ||
+            chatTemplate.contains("image_url")
+        val templateHasVideo = chatTemplate.contains("<video>") || chatTemplate.contains("<|video|>")
+        val templateHasAudio = chatTemplate.contains("<audio>") || chatTemplate.contains("<|audio|>")
+        val templateHasThink = chatTemplate.contains("<think>") || chatTemplate.contains("</think>")
+        val templateHasTools = chatTemplate.contains("<tool_call>") ||
+            chatTemplate.contains("\"tool_calls\"") ||
+            chatTemplate.contains("<|python_tag|>")
+
+        if (templateHasImage) signals.add("tpl:image")
+        if (templateHasVideo) signals.add("tpl:video")
+        if (templateHasAudio) signals.add("tpl:audio")
+        if (templateHasThink) signals.add("tpl:think")
+        if (templateHasTools) signals.add("tpl:tools")
+
+        val hasVision = visionKeyHit || templateHasImage || visionArchHints.any { combinedText.contains(it) }
+        val hasVideo = videoKeyHit || templateHasVideo || videoHints.any { combinedText.contains(it) }
+        val hasAudio = audioKeyHit || templateHasAudio || audioHints.any { combinedText.contains(it) }
+        val hasFiles = fileKeyHit || chatTemplate.contains("<document>") || chatTemplate.contains("<file>")
+        val hasThinking = templateHasThink || thinkingHints.any { combinedText.contains(it) }
+
+        return GgufCapabilityScan(
+            architecture = arch.ifBlank { "llama" },
+            modelName = modelName,
+            hasVisionMetadata = hasVision,
+            hasVideoMetadata = hasVideo,
+            hasAudioMetadata = hasAudio,
+            hasFileMetadata = hasFiles,
+            hasThinkingTemplate = hasThinking,
+            hasToolCallTemplate = templateHasTools,
+            mmprojFileName = mmprojMatch,
+            detectedSignals = signals.distinct()
+        )
     }
 
     private fun fallbackMetadata(name: String, quant: String, sizeBytes: Long) = GgufMetadata(

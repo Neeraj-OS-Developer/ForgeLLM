@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.example.data.model.EngineConfig
 import com.example.data.model.KvCacheType
+import com.example.data.model.RuntimeCapabilities
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 sealed interface StreamEvent {
-    data class Token(val text: String, val tokPerSec: Double, val contextUsed: Int, val contextSize: Int) : StreamEvent
+    data class Token(
+        val text: String,
+        val tokPerSec: Double,
+        val generatedTokens: Int,
+        val contextUsed: Int,
+        val contextSize: Int
+    ) : StreamEvent
     data class Completed(val totalTokens: Int, val tokPerSec: Double, val contextUsed: Int) : StreamEvent
     data class Aborted(val reason: String) : StreamEvent
     data class Error(val message: String) : StreamEvent
@@ -214,6 +221,62 @@ class LlamaBridge(context: Context) {
     fun getLastSpeed(): Double = lastSpeedBits.get()
     fun getBackendInfo(): String = backendInfoRef.get()
 
+    /**
+     * Runs a real lightweight native tokenizer test against the currently loaded context.
+     * Returns elapsed latency in milliseconds on success, or null if tokenization fails.
+     */
+    suspend fun probeTokenizer(sample: String = "ForgeLLM capability probe"): Long? =
+        withContext(Dispatchers.IO) {
+            val engine = llamaAndroid ?: return@withContext null
+            val ctxId = activeContextId.get()
+            if (!isNativeAvailable || ctxId == NO_CONTEXT) return@withContext null
+            val startMs = System.currentTimeMillis()
+            val ok = runCatching {
+                val res = engine.tokenize(ctxId, sample).firstOrNull()
+                val tokens = res?.get("tokens") as? List<*>
+                tokens != null && tokens.isNotEmpty()
+            }.getOrDefault(false)
+            if (ok) (System.currentTimeMillis() - startMs).coerceAtLeast(1L) else null
+        }
+
+    /**
+     * Inspects the loaded precompiled llama.cpp AAR API surface via reflection to verify
+     * whether multimodal projector / image / video / audio / file APIs actually exist.
+     */
+    fun inspectRuntimeCapabilities(): RuntimeCapabilities {
+        if (!isNativeAvailable) {
+            return RuntimeCapabilities()
+        }
+        val methodNames = buildSet {
+            runCatching {
+                Class.forName("org.nehuatl.llamacpp.LlamaAndroid").methods.forEach { add(it.name) }
+            }
+            runCatching {
+                Class.forName("org.nehuatl.llamacpp.LlamaContext").methods.forEach { add(it.name) }
+            }
+        }
+        val lower = methodNames.map { it.lowercase() }
+        val hasText = lower.any { it.contains("completion") || it.contains("launchcompletion") }
+        val hasEmbed = lower.any { it.contains("embedding") }
+        val hasVision = lower.any {
+            it.contains("mmproj") || it.contains("multimodal") ||
+                it.contains("vision") || it.contains("image") || it.contains("mtmd")
+        }
+        val hasVideo = lower.any { it.contains("video") }
+        val hasAudio = lower.any { it.contains("audio") || it.contains("whisper") }
+        val hasFiles = lower.any { it.contains("document") || it.contains("fileinput") }
+
+        return RuntimeCapabilities(
+            supportsText = hasText,
+            supportsEmbedding = hasEmbed,
+            supportsVision = hasVision,
+            supportsVideo = hasVideo,
+            supportsAudio = hasAudio,
+            supportsFiles = hasFiles,
+            inspectedMethods = methodNames.sorted()
+        )
+    }
+
     fun generateStream(
         formattedPrompt: String,
         config: EngineConfig,
@@ -272,6 +335,7 @@ class LlamaBridge(context: Context) {
                         StreamEvent.Token(
                             text = piece,
                             tokPerSec = speed,
+                            generatedTokens = count,
                             contextUsed = used,
                             contextSize = ctxLimit
                         )
@@ -343,6 +407,7 @@ class LlamaBridge(context: Context) {
                         StreamEvent.Token(
                             text = finalText,
                             tokPerSec = estTokens / elapsedSec,
+                            generatedTokens = estTokens,
                             contextUsed = used,
                             contextSize = ctxLimit
                         )

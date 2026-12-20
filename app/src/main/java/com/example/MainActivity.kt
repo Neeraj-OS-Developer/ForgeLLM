@@ -371,6 +371,7 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onCancelImport = viewModel::cancelImport,
                                         onLoadModel = viewModel::loadModel,
                                         onUnloadModel = viewModel::unloadModel,
+                                        onRerunCapabilityProbe = viewModel::rerunCapabilityProbe,
                                         onDeleteModel = viewModel::deleteModel,
                                         onBack = { viewModel.navigateTo(AppScreen.CHAT) }
                                     )

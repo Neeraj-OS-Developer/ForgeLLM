@@ -18,8 +18,10 @@ import com.example.data.model.EngineConfig
 import com.example.data.model.HardwareProfile
 import com.example.data.model.ImportProgress
 import com.example.data.model.KvCacheType
+import com.example.data.model.ModelCapabilities
 import com.example.data.model.RamTelemetry
 import com.example.data.model.StorageSummary
+import com.example.engine.ModelCapabilityProbe
 import com.example.engine.StreamEvent
 import com.example.service.InferenceService
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,9 +45,13 @@ data class EngineStatus(
     val isLoadingModel: Boolean = false,
     val isGenerating: Boolean = false,
     val tokensPerSec: Double = 0.0,
+    val peakTokensPerSec: Double = 0.0,
+    val generatedTokens: Int = 0,
     val contextUsed: Int = 0,
     val contextSize: Int = 2048,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val isProbingCapabilities: Boolean = false,
+    val capabilities: ModelCapabilities = ModelCapabilities()
 ) {
     val contextUsagePercent: Int
         get() = if (contextSize > 0) ((contextUsed * 100f) / contextSize).toInt().coerceIn(0, 100) else 0
@@ -251,26 +257,82 @@ class MainViewModel(
                         contextUsed = 0,
                         contextSize = cfg.contextSize,
                         tokensPerSec = 0.0,
-                        warningMessage = null
+                        peakTokensPerSec = 0.0,
+                        generatedTokens = 0,
+                        warningMessage = null,
+                        isProbingCapabilities = true,
+                        capabilities = ModelCapabilities(isModelLoaded = true, isProbed = false)
                     )
                 }
                 InferenceService.updateStatus(
                     appContext,
                     "${model.displayName} Loaded",
-                    "$backend · ${cfg.kvCacheType.label} KV · Ready",
+                    "$backend · Testing model capabilities…",
                     showStop = false
                 )
-                showBanner("Loaded ${model.displayName} via mmap")
+                val probed = ModelCapabilityProbe.probeLoadedModel(
+                    model = model,
+                    llamaBridge = llamaBridge,
+                    freeRamMb = memoryGuard.refreshNow().freeMb
+                )
+                _engineStatus.update { current ->
+                    if (current.activeModel?.id == model.id) {
+                        current.copy(
+                            isProbingCapabilities = false,
+                            capabilities = probed
+                        )
+                    } else {
+                        current
+                    }
+                }
+                InferenceService.updateStatus(
+                    appContext,
+                    "${model.displayName} Loaded",
+                    "$backend · ${probed.supportedCount} capabilities verified · Ready",
+                    showStop = false
+                )
+                val attachNote = if (probed.canAttachAnyMedia) {
+                    "Media attachments enabled"
+                } else {
+                    "Text-only · Attachments disabled"
+                }
+                showBanner("Loaded ${model.displayName} · $attachNote")
             }.onFailure { err ->
                 _engineStatus.update {
                     it.copy(
                         isLoadingModel = false,
+                        isProbingCapabilities = false,
+                        capabilities = ModelCapabilities(),
                         warningMessage = err.message
                     )
                 }
                 InferenceService.stop(appContext)
                 showBanner(err.message ?: "Failed to load model.", isError = true)
             }
+        }
+    }
+
+    fun rerunCapabilityProbe() {
+        val activeModel = _engineStatus.value.activeModel ?: return
+        if (_engineStatus.value.isProbingCapabilities || _engineStatus.value.isGenerating) return
+        viewModelScope.launch {
+            _engineStatus.update { it.copy(isProbingCapabilities = true) }
+            val probed = ModelCapabilityProbe.probeLoadedModel(
+                model = activeModel,
+                llamaBridge = llamaBridge,
+                freeRamMb = memoryGuard.refreshNow().freeMb
+            )
+            _engineStatus.update { current ->
+                if (current.activeModel?.id == activeModel.id) {
+                    current.copy(isProbingCapabilities = false, capabilities = probed)
+                } else {
+                    current
+                }
+            }
+            showBanner(
+                "Tested ${activeModel.displayName}: ${probed.supportedCount} supported" +
+                    if (probed.canAttachAnyMedia) " · Upload enabled" else " · Upload locked"
+            )
         }
     }
 
@@ -283,8 +345,12 @@ class MainViewModel(
                     activeModel = null,
                     isGenerating = false,
                     isLoadingModel = false,
+                    isProbingCapabilities = false,
                     tokensPerSec = 0.0,
-                    contextUsed = 0
+                    peakTokensPerSec = 0.0,
+                    generatedTokens = 0,
+                    contextUsed = 0,
+                    capabilities = ModelCapabilities()
                 )
             }
             InferenceService.stop(appContext)
@@ -321,6 +387,8 @@ class MainViewModel(
                     isGenerating = false,
                     contextUsed = 0,
                     tokensPerSec = 0.0,
+                    peakTokensPerSec = 0.0,
+                    generatedTokens = 0,
                     warningMessage = null
                 )
             }
@@ -334,7 +402,15 @@ class MainViewModel(
         _currentScreen.value = AppScreen.CHAT
         viewModelScope.launch {
             llamaBridge.clearKvCache()
-            _engineStatus.update { it.copy(isGenerating = false, contextUsed = 0) }
+            _engineStatus.update {
+                it.copy(
+                    isGenerating = false,
+                    contextUsed = 0,
+                    generatedTokens = 0,
+                    tokensPerSec = 0.0,
+                    peakTokensPerSec = 0.0
+                )
+            }
         }
     }
 
@@ -452,6 +528,8 @@ class MainViewModel(
                 it.copy(
                     isGenerating = true,
                     tokensPerSec = 0.0,
+                    peakTokensPerSec = 0.0,
+                    generatedTokens = 0,
                     warningMessage = null
                 )
             }
@@ -478,6 +556,8 @@ class MainViewModel(
                             _engineStatus.update {
                                 it.copy(
                                     tokensPerSec = event.tokPerSec,
+                                    peakTokensPerSec = maxOf(it.peakTokensPerSec, event.tokPerSec),
+                                    generatedTokens = event.generatedTokens,
                                     contextUsed = event.contextUsed,
                                     contextSize = if (event.contextSize > 0) event.contextSize else it.contextSize
                                 )
@@ -494,6 +574,8 @@ class MainViewModel(
                                 it.copy(
                                     isGenerating = false,
                                     tokensPerSec = event.tokPerSec,
+                                    peakTokensPerSec = maxOf(it.peakTokensPerSec, event.tokPerSec),
+                                    generatedTokens = event.totalTokens.coerceAtLeast(it.generatedTokens),
                                     contextUsed = event.contextUsed
                                 )
                             }

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.ModelEntity
+import com.example.data.model.CapabilitySupport
 import com.example.data.model.EngineConfig
 import com.example.data.model.RamPressure
 import com.example.data.model.RamTelemetry
@@ -227,6 +228,44 @@ fun ModelSelectorDialog(
                 }
 
                 HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+
+                // Compact backend capability probe readout for active loaded model
+                if (engineStatus.activeModel != null) {
+                    val caps = engineStatus.capabilities
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(VoidBlack.copy(alpha = 0.35f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (engineStatus.isProbingCapabilities) {
+                                "AUTO-TEST: PROBING MODEL…"
+                            } else {
+                                "AUTO-TEST: ${caps.supportedCount} SUPPORTED · ${if (caps.canAttachAnyMedia) "UPLOAD ON" else "UPLOAD LOCKED"}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = if (engineStatus.isProbingCapabilities) AmberWarning else TextSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        if (caps.isProbed) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                MiniBadge("TXT", if (caps.supportsText) MintPrimary else CoralCritical)
+                                MiniBadge("IMG", if (caps.supportsImage) MintPrimary else if (caps.modelDeclaresVision) AmberWarning else TextMuted)
+                                MiniBadge("VID", if (caps.supportsVideo) MintPrimary else TextMuted)
+                                MiniBadge("AUD", if (caps.supportsAudio) MintPrimary else TextMuted)
+                                MiniBadge("FILE", if (caps.supportsFiles) MintPrimary else TextMuted)
+                                MiniBadge("THINK", if (caps.supportsThinking) IndigoSecondary else TextMuted)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+                }
 
                 // Footer actions
                 Row(

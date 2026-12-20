@@ -32,8 +32,10 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,8 +67,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.ModelEntity
+import com.example.data.model.CapabilitySupport
 import com.example.data.model.EngineConfig
 import com.example.data.model.ImportProgress
+import com.example.data.model.ModelCapabilities
 import com.example.data.model.RamTelemetry
 import com.example.data.model.StorageSummary
 import com.example.ui.EngineStatus
@@ -97,6 +101,7 @@ fun ModelManagerScreen(
     onCancelImport: () -> Unit,
     onLoadModel: (ModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
+    onRerunCapabilityProbe: () -> Unit,
     onDeleteModel: (ModelEntity) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -197,11 +202,14 @@ fun ModelManagerScreen(
                             model = model,
                             isActive = isActive,
                             isLoading = engineStatus.isLoadingModel && !isActive,
+                            isProbing = isActive && engineStatus.isProbingCapabilities,
+                            capabilities = if (isActive) engineStatus.capabilities else null,
                             estimatedRamMb = estRamMb,
                             freeRamMb = ramTelemetry.freeMb,
                             kvLabel = engineConfig.kvCacheType.label,
                             onLoad = { onLoadModel(model) },
                             onUnload = onUnloadModel,
+                            onRerunProbe = onRerunCapabilityProbe,
                             onDelete = { pendingDelete = model }
                         )
                     }
@@ -407,11 +415,14 @@ private fun ModelCard(
     model: ModelEntity,
     isActive: Boolean,
     isLoading: Boolean,
+    isProbing: Boolean,
+    capabilities: ModelCapabilities?,
     estimatedRamMb: Long,
     freeRamMb: Long,
     kvLabel: String,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
+    onRerunProbe: () -> Unit,
     onDelete: () -> Unit
 ) {
     val mayBeTight = estimatedRamMb > freeRamMb
@@ -493,6 +504,14 @@ private fun ModelCard(
                     label = "LAYERS",
                     value = "${model.blockCount}",
                     modifier = Modifier.weight(0.75f)
+                )
+            }
+
+            if (isActive && (isProbing || capabilities?.isProbed == true)) {
+                CapabilityProbePanel(
+                    isProbing = isProbing,
+                    capabilities = capabilities,
+                    onRerunProbe = onRerunProbe
                 )
             }
 
@@ -664,5 +683,129 @@ private fun MetaMetric(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun CapabilityProbePanel(
+    isProbing: Boolean,
+    capabilities: ModelCapabilities?,
+    onRerunProbe: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = VoidBlack.copy(alpha = 0.48f),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("capability_probe_panel")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VerifiedUser,
+                        contentDescription = null,
+                        tint = if (isProbing) AmberWarning else MintPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (isProbing) {
+                            "Testing model capabilities…"
+                        } else {
+                            "Backend Capability Test"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
+
+                TextButton(
+                    onClick = onRerunProbe,
+                    enabled = !isProbing,
+                    modifier = Modifier.testTag("rerun_capability_probe_button")
+                ) {
+                    if (isProbing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = AmberWarning
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Re-run model test",
+                            tint = MintPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "Re-test",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = MintPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (capabilities != null && capabilities.isProbed) {
+                capabilities.checks.forEach { check ->
+                    val (badgeText, badgeColor) = when (check.status) {
+                        CapabilitySupport.SUPPORTED -> "PASS" to MintPrimary
+                        CapabilitySupport.RUNTIME_MISSING -> "NO-RT" to AmberWarning
+                        CapabilitySupport.UNSUPPORTED -> "OFF" to TextMuted
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = check.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = check.detail,
+                                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = badgeColor,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

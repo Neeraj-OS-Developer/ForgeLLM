@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,18 +37,25 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerticalAlignBottom
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -129,9 +139,20 @@ fun ChatScreen(
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
+    var showAttachSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val appearance = LocalChatAppearance.current
+    val capabilities = engineStatus.capabilities
+    val canAttach = capabilities.canAttachAnyMedia && !engineStatus.isProbingCapabilities
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { /* Wired only when model + runtime pass vision probe */ }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { /* Wired only when model + runtime pass audio/file probe */ }
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -462,11 +483,37 @@ fun ChatScreen(
                             )
                         }
 
-                        // Bottom-right actions: New Chat + Send/Stop
+                        // Bottom-right actions: Gated Upload/Attach + New Chat + Send/Stop
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
+                            // Strictly disabled unless automatic backend probe verified media/file support
+                            IconButton(
+                                onClick = {
+                                    if (canAttach) {
+                                        showAttachSheet = true
+                                    }
+                                },
+                                enabled = canAttach,
+                                modifier = Modifier.testTag("attach_media_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = if (canAttach) {
+                                        "Attach supported media or file"
+                                    } else {
+                                        "Attachments disabled: ${capabilities.disabledAttachmentReason}"
+                                    },
+                                    tint = if (canAttach) {
+                                        appearance.accent
+                                    } else {
+                                        TextMuted.copy(alpha = 0.34f)
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
                             IconButton(
                                 onClick = onNewChat,
                                 modifier = Modifier.testTag("new_chat_button")
@@ -541,6 +588,115 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showAttachSheet && canAttach) {
+        AlertDialog(
+            onDismissRequest = { showAttachSheet = false },
+            containerColor = SlateSurface,
+            title = {
+                Text(
+                    text = "Attach to Prompt",
+                    style = MaterialTheme.typography.titleMedium.copy(color = TextPrimary)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (capabilities.supportsImage) {
+                        AttachOptionRow(
+                            icon = Icons.Outlined.Image,
+                            label = "Photo",
+                            subtitle = "Verified vision input",
+                            onClick = {
+                                showAttachSheet = false
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        )
+                    }
+                    if (capabilities.supportsVideo) {
+                        AttachOptionRow(
+                            icon = Icons.Outlined.Videocam,
+                            label = "Video",
+                            subtitle = "Verified video input",
+                            onClick = {
+                                showAttachSheet = false
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            }
+                        )
+                    }
+                    if (capabilities.supportsAudio) {
+                        AttachOptionRow(
+                            icon = Icons.Outlined.AudioFile,
+                            label = "Audio",
+                            subtitle = "Verified audio input",
+                            onClick = {
+                                showAttachSheet = false
+                                filePicker.launch(arrayOf("audio/*"))
+                            }
+                        )
+                    }
+                    if (capabilities.supportsFiles) {
+                        AttachOptionRow(
+                            icon = Icons.Outlined.Description,
+                            label = "Document / File",
+                            subtitle = "Verified file input",
+                            onClick = {
+                                showAttachSheet = false
+                                filePicker.launch(arrayOf("*/*"))
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAttachSheet = false }) {
+                    Text("Close", color = TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AttachOptionRow(
+    icon: ImageVector,
+    label: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val appearance = LocalChatAppearance.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SlateSurfaceHigh)
+            .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = appearance.accent,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
+            )
         }
     }
 }
