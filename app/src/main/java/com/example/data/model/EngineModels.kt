@@ -2,27 +2,35 @@ package com.example.data.model
 
 enum class KvCacheType(
     val label: String,
+    val shortLabel: String,
     val description: String,
     val bytesPerElement: Double,
-    val nativeCode: Int
+    val nativeCode: Int,
+    val savingsPercentVsF16: Int
 ) {
     F16(
         label = "F16",
+        shortLabel = "16-bit",
         description = "Full half-precision · Highest fidelity",
         bytesPerElement = 2.0,
-        nativeCode = 0
+        nativeCode = 0,
+        savingsPercentVsF16 = 0
     ),
     Q8_0(
         label = "Q8_0",
+        shortLabel = "8-bit",
         description = "~47% less KV RAM · Minimal quality loss",
         bytesPerElement = 1.0625,
-        nativeCode = 1
+        nativeCode = 1,
+        savingsPercentVsF16 = 47
     ),
     Q4_0(
         label = "Q4_0",
+        shortLabel = "4-bit",
         description = "~72% less KV RAM · Best for 4K–8K context",
         bytesPerElement = 0.5625,
-        nativeCode = 2
+        nativeCode = 2,
+        savingsPercentVsF16 = 72
     );
 
     companion object {
@@ -69,7 +77,8 @@ data class EngineConfig(
     val researchModeEnabled: Boolean = false,
     val bubbleAccentPreset: BubbleAccentPreset = BubbleAccentPreset.INDIGO,
     val customBubbleAccentHex: String = "#38BDF8",
-    val fontScale: Float = 1.0f
+    val fontScale: Float = 1.0f,
+    val autoCompressOnLoad: Boolean = true
 )
 
 enum class SystemPromptPresets(val title: String, val badge: String, val prompt: String) {
@@ -136,16 +145,19 @@ data class GgufMetadata(
     val headCountKv: Int,
     val fileSizeBytes: Long
 ) {
-    fun estimateRamMb(nCtx: Int, kvCacheType: KvCacheType): Long {
-        val modelMb = fileSizeBytes / (1024.0 * 1024.0)
-        // With mmap = true, OS pages in active weights; reserve ~75% worst-case working set + KV + compute buffers
+    fun estimateKvCacheMb(nCtx: Int, kvCacheType: KvCacheType): Double {
         val effLayers = if (blockCount > 0) blockCount else 32
         val effEmb = if (embeddingLength > 0) embeddingLength else 2048
         val effHeads = if (headCount > 0) headCount else 16
         val effKvHeads = if (headCountKv > 0) headCountKv else effHeads
         val kvDim = effEmb.toDouble() * (effKvHeads.toDouble() / effHeads.toDouble())
         val kvBytes = 2.0 * effLayers * kvDim * nCtx * kvCacheType.bytesPerElement
-        val kvMb = kvBytes / (1024.0 * 1024.0)
+        return kvBytes / (1024.0 * 1024.0)
+    }
+
+    fun estimateRamMb(nCtx: Int, kvCacheType: KvCacheType): Long {
+        val modelMb = fileSizeBytes / (1024.0 * 1024.0)
+        val kvMb = estimateKvCacheMb(nCtx, kvCacheType)
         val computeOverheadMb = 220.0 + (modelMb * 0.08)
         return (modelMb * 0.78 + kvMb + computeOverheadMb).toLong().coerceAtLeast(180L)
     }

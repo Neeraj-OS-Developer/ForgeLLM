@@ -77,6 +77,7 @@ fun SettingsScreen(
     onCpuThreadsChange: (Int) -> Unit,
     onGpuLayersChange: (Int) -> Unit,
     onKvCacheTypeChange: (KvCacheType) -> Unit,
+    onAutoCompressChange: (Boolean) -> Unit,
     onFlashAttentionChange: (Boolean) -> Unit,
     onTemperatureChange: (Float) -> Unit,
     onTopPChange: (Float) -> Unit,
@@ -160,7 +161,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        KvCacheType.entries.forEach { kv ->
+                        listOf(KvCacheType.Q4_0, KvCacheType.Q8_0, KvCacheType.F16).forEach { kv ->
                             val selected = config.kvCacheType == kv
                             Surface(
                                 modifier = Modifier
@@ -171,20 +172,56 @@ fun SettingsScreen(
                                 color = if (selected) MintContainer else SlateSurfaceHigh,
                                 border = BorderStroke(1.dp, if (selected) MintPrimary else HairlineBorder)
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
-                                        text = kv.label,
+                                        text = kv.shortLabel,
                                         style = MaterialTheme.typography.labelMedium.copy(
-                                            color = if (selected) MintPrimary else TextSecondary,
-                                            fontWeight = FontWeight.SemiBold
+                                            color = if (selected) MintPrimary else TextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                    Text(
+                                        text = kv.label + if (kv.savingsPercentVsF16 > 0) " (-${kv.savingsPercentVsF16}%)" else "",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = if (selected) MintPrimary else TextSecondary
                                         )
                                     )
                                 }
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Universal Auto-Compress Loader",
+                                style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
+                            )
+                            Text(
+                                text = "Auto-compresses ctx/batch when RAM is tight and retries with universal safe profiles so any GGUF loads.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                            )
+                        }
+                        Switch(
+                            checked = config.autoCompressOnLoad,
+                            onCheckedChange = onAutoCompressChange,
+                            modifier = Modifier.testTag("settings_auto_compress_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = VoidBlack,
+                                checkedTrackColor = MintPrimary,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = SlateSurfaceHigh
+                            )
+                        )
                     }
 
                     HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 12.dp))

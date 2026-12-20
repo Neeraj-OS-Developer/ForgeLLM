@@ -371,6 +371,8 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onCancelImport = viewModel::cancelImport,
                                         onLoadModel = viewModel::loadModel,
                                         onUnloadModel = viewModel::unloadModel,
+                                        onKvCacheTypeChange = viewModel::updateKvCacheType,
+                                        onAutoCompressChange = viewModel::updateAutoCompressOnLoad,
                                         onRerunCapabilityProbe = viewModel::rerunCapabilityProbe,
                                         onDeleteModel = viewModel::deleteModel,
                                         onBack = { viewModel.navigateTo(AppScreen.CHAT) }
@@ -385,6 +387,7 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
                                         onCpuThreadsChange = viewModel::updateCpuThreads,
                                         onGpuLayersChange = viewModel::updateGpuLayers,
                                         onKvCacheTypeChange = viewModel::updateKvCacheType,
+                                        onAutoCompressChange = viewModel::updateAutoCompressOnLoad,
                                         onFlashAttentionChange = viewModel::updateFlashAttention,
                                         onTemperatureChange = viewModel::updateTemperature,
                                         onTopPChange = viewModel::updateTopP,
@@ -417,6 +420,7 @@ private fun ForgeLlmRoot(viewModel: MainViewModel) {
             ramTelemetry = ramTelemetry,
             onSelectModel = viewModel::loadModel,
             onUnloadModel = viewModel::unloadModel,
+            onKvCacheTypeChange = viewModel::updateKvCacheType,
             onManageModels = { viewModel.navigateTo(AppScreen.MODELS) },
             onDismiss = { showModelSelector = false }
         )

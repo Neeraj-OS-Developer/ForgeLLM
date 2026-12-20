@@ -247,19 +247,19 @@ class MainViewModel(
                 showStop = false
             )
 
-            val result = llamaBridge.loadModel(model.filePath, cfg)
-            result.onSuccess { backend ->
+            val result = llamaBridge.loadModel(model.filePath, cfg, freeRamMb = ram.freeMb)
+            result.onSuccess { loadRes ->
                 _engineStatus.update {
                     it.copy(
                         activeModel = model,
                         isLoadingModel = false,
-                        backendInfo = backend,
+                        backendInfo = loadRes.backendLabel,
                         contextUsed = 0,
-                        contextSize = cfg.contextSize,
+                        contextSize = loadRes.appliedContextSize,
                         tokensPerSec = 0.0,
                         peakTokensPerSec = 0.0,
                         generatedTokens = 0,
-                        warningMessage = null,
+                        warningMessage = loadRes.compressionNote,
                         isProbingCapabilities = true,
                         capabilities = ModelCapabilities(isModelLoaded = true, isProbed = false)
                     )
@@ -267,7 +267,7 @@ class MainViewModel(
                 InferenceService.updateStatus(
                     appContext,
                     "${model.displayName} Loaded",
-                    "$backend · Testing model capabilities…",
+                    "${loadRes.backendLabel} · Testing model capabilities…",
                     showStop = false
                 )
                 val probed = ModelCapabilityProbe.probeLoadedModel(
@@ -288,15 +288,20 @@ class MainViewModel(
                 InferenceService.updateStatus(
                     appContext,
                     "${model.displayName} Loaded",
-                    "$backend · ${probed.supportedCount} capabilities verified · Ready",
+                    "${loadRes.backendLabel} · ${probed.supportedCount} capabilities verified · Ready",
                     showStop = false
                 )
-                val attachNote = if (probed.canAttachAnyMedia) {
-                    "Media attachments enabled"
+                val compressSummary = if (loadRes.usedCompressionFallback) {
+                    " (${loadRes.compressionNote ?: "Auto-compressed"})"
                 } else {
-                    "Text-only · Attachments disabled"
+                    ""
                 }
-                showBanner("Loaded ${model.displayName} · $attachNote")
+                val attachNote = if (probed.canAttachAnyMedia) {
+                    "Media enabled"
+                } else {
+                    "Text-only"
+                }
+                showBanner("Loaded ${model.displayName}$compressSummary · $attachNote")
             }.onFailure { err ->
                 _engineStatus.update {
                     it.copy(
@@ -667,6 +672,11 @@ class MainViewModel(
 
     fun updateKvCacheType(type: KvCacheType) {
         settingsRepo.update { it.copy(kvCacheType = type) }
+        showBanner("KV cache set to ${type.shortLabel} (${type.label})")
+    }
+
+    fun updateAutoCompressOnLoad(enabled: Boolean) {
+        settingsRepo.update { it.copy(autoCompressOnLoad = enabled) }
     }
 
     fun updateFlashAttention(enabled: Boolean) {

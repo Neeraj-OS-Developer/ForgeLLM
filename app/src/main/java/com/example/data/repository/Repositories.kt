@@ -215,7 +215,8 @@ class SettingsRepository(
             ),
             customBubbleAccentHex = prefs.getString(KEY_CUSTOM_BUBBLE_ACCENT_HEX, "#38BDF8")
                 ?.takeIf { it.matches(HEX_COLOR_REGEX) } ?: "#38BDF8",
-            fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.80f, 1.40f)
+            fontScale = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.80f, 1.40f),
+            autoCompressOnLoad = prefs.getBoolean(KEY_AUTO_COMPRESS_ON_LOAD, true)
         )
     }
 
@@ -233,7 +234,8 @@ class SettingsRepository(
             researchModeEnabled = _config.value.researchModeEnabled,
             bubbleAccentPreset = _config.value.bubbleAccentPreset,
             customBubbleAccentHex = _config.value.customBubbleAccentHex,
-            fontScale = _config.value.fontScale
+            fontScale = _config.value.fontScale,
+            autoCompressOnLoad = _config.value.autoCompressOnLoad
         )
         _config.value = rec
         persist(rec)
@@ -262,6 +264,7 @@ class SettingsRepository(
             .putString(KEY_BUBBLE_ACCENT_PRESET, cfg.bubbleAccentPreset.storageKey)
             .putString(KEY_CUSTOM_BUBBLE_ACCENT_HEX, cfg.customBubbleAccentHex)
             .putFloat(KEY_FONT_SCALE, cfg.fontScale.coerceIn(0.80f, 1.40f))
+            .putBoolean(KEY_AUTO_COMPRESS_ON_LOAD, cfg.autoCompressOnLoad)
             .apply()
     }
 
@@ -288,5 +291,6 @@ class SettingsRepository(
         const val KEY_BUBBLE_ACCENT_PRESET = "bubble_accent_preset"
         const val KEY_CUSTOM_BUBBLE_ACCENT_HEX = "custom_bubble_accent_hex"
         const val KEY_FONT_SCALE = "font_scale"
+        const val KEY_AUTO_COMPRESS_ON_LOAD = "auto_compress_on_load"
     }
 }

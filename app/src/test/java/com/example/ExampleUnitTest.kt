@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.model.GgufMetadata
+import com.example.data.model.KvCacheType
 import com.example.data.model.ModelCapabilities
 import com.example.ui.components.parseAssistantMessage
 import org.junit.Assert.assertEquals
@@ -79,5 +81,28 @@ class ExampleUnitTest {
         supportsImage = true
       ).canAttachAnyMedia
     )
+  }
+
+  @Test
+  fun kvCacheQuantizationReducesEstimatedRam() {
+    val meta = GgufMetadata(
+      modelName = "Test-7B",
+      architecture = "llama",
+      quantization = "Q4_K_M",
+      ggufVersion = 3,
+      tensorCount = 291,
+      contextLength = 8192,
+      blockCount = 32,
+      embeddingLength = 4096,
+      headCount = 32,
+      headCountKv = 8,
+      fileSizeBytes = 4L * 1024 * 1024 * 1024
+    )
+    val f16 = meta.estimateKvCacheMb(4096, KvCacheType.F16)
+    val q8 = meta.estimateKvCacheMb(4096, KvCacheType.Q8_0)
+    val q4 = meta.estimateKvCacheMb(4096, KvCacheType.Q4_0)
+    assertTrue("Expected Q8_0 < F16", q8 < f16 * 0.55)
+    assertTrue("Expected Q4_0 < Q8_0", q4 < q8 * 0.56)
+    assertTrue("Expected Q4_0 < 30% of F16", q4 < f16 * 0.30)
   }
 }

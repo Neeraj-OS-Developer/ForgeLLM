@@ -53,6 +53,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.ModelEntity
 import com.example.data.model.CapabilitySupport
 import com.example.data.model.EngineConfig
+import com.example.data.model.KvCacheType
 import com.example.data.model.RamPressure
 import com.example.data.model.RamTelemetry
 import com.example.ui.EngineStatus
@@ -78,6 +79,7 @@ fun ModelSelectorDialog(
     ramTelemetry: RamTelemetry,
     onSelectModel: (ModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
+    onKvCacheTypeChange: (KvCacheType) -> Unit,
     onManageModels: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -157,6 +159,17 @@ fun ModelSelectorDialog(
                         )
                     }
                 }
+
+                HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
+
+                // Quick 4-bit / 8-bit / 16-bit KV cache toggle right in the model load dialog
+                KvCacheLoadBar(
+                    selectedKvCache = engineConfig.kvCacheType,
+                    autoCompressEnabled = engineConfig.autoCompressOnLoad,
+                    contextSize = engineConfig.contextSize,
+                    onKvCacheChange = onKvCacheTypeChange,
+                    compact = true
+                )
 
                 HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
 

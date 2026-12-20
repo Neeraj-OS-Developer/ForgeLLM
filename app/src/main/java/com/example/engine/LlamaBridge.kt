@@ -40,6 +40,15 @@ sealed interface StreamEvent {
     data class Error(val message: String) : StreamEvent
 }
 
+data class ModelLoadResult(
+    val backendLabel: String,
+    val appliedContextSize: Int,
+    val appliedBatchSize: Int,
+    val appliedKvCacheType: KvCacheType,
+    val usedCompressionFallback: Boolean,
+    val compressionNote: String? = null
+)
+
 /**
  * Engine bridge backed by the precompiled Maven Central AAR:
  *   io.github.ljcamargo:llamacpp-kotlin:0.4.0 (org.nehuatl.llamacpp)
@@ -105,10 +114,19 @@ class LlamaBridge(context: Context) {
 
     fun ensureBackendInitialized(): Boolean = isNativeAvailable && llamaAndroid != null
 
+    private data class LoadAttemptProfile(
+        val label: String,
+        val nCtx: Int,
+        val nBatch: Int,
+        val nThreads: Int,
+        val isFallback: Boolean
+    )
+
     suspend fun loadModel(
         modelPath: String,
-        config: EngineConfig
-    ): Result<String> = withContext(Dispatchers.IO) {
+        config: EngineConfig,
+        freeRamMb: Long = Long.MAX_VALUE
+    ): Result<ModelLoadResult> = withContext(Dispatchers.IO) {
         val engine = llamaAndroid
         if (!isNativeAvailable || engine == null) {
             return@withContext Result.failure(
@@ -127,67 +145,168 @@ class LlamaBridge(context: Context) {
             releaseLocked(engine)
             lastErrorRef.set("")
 
-            val pfd = try {
-                ParcelFileDescriptor.open(modelFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            } catch (e: Throwable) {
-                val msg = "Failed to open GGUF file descriptor: ${e.message}"
-                lastErrorRef.set(msg)
-                return@withLock Result.failure(IllegalStateException(msg, e))
+            // Build adaptive compression attempt plan so even large or unusual GGUF models load cleanly
+            val modelSizeMb = modelFile.length() / (1024L * 1024L)
+            val baseCtx = config.contextSize.coerceIn(512, 8192)
+            val baseBatch = config.batchSize.coerceIn(64, baseCtx)
+            val baseThreads = config.cpuThreads.coerceAtLeast(1)
+
+            val tightRam = config.autoCompressOnLoad &&
+                freeRamMb != Long.MAX_VALUE &&
+                freeRamMb < modelSizeMb + 1200L
+
+            val optimizedCtx = when {
+                !config.autoCompressOnLoad -> baseCtx
+                tightRam && config.kvCacheType == KvCacheType.Q4_0 -> baseCtx.coerceAtMost(2048)
+                tightRam && config.kvCacheType == KvCacheType.Q8_0 -> baseCtx.coerceAtMost(1536)
+                tightRam -> baseCtx.coerceAtMost(1024)
+                else -> baseCtx
+            }
+            val optimizedBatch = when {
+                tightRam -> baseBatch.coerceAtMost(128).coerceAtMost(optimizedCtx)
+                config.autoCompressOnLoad && config.kvCacheType == KvCacheType.Q4_0 ->
+                    baseBatch.coerceAtMost(256).coerceAtMost(optimizedCtx)
+                else -> baseBatch.coerceAtMost(optimizedCtx)
             }
 
-            val safeCtx = config.contextSize.coerceIn(512, 8192)
-            val safeBatch = config.batchSize.coerceIn(64, safeCtx)
-            val safeThreads = config.cpuThreads.coerceAtLeast(1)
-
-            // Match exact parameter keys & types expected by org.nehuatl.llamacpp.LlamaContext
-            val params = mapOf<String, Any>(
-                "model" to Uri.fromFile(modelFile).toString(),
-                "model_fd" to pfd.fd,
-                "embedding" to false,
-                "n_ctx" to safeCtx,
-                "n_batch" to safeBatch,
-                "n_threads" to safeThreads,
-                "n_gpu_layers" to 0,
-                "use_mlock" to false,
-                "use_mmap" to true,
-                "vocab_only" to false
-            )
-
-            val result = try {
-                engine.startEngine(params) { piece ->
-                    activeTokenListener?.invoke(piece)
+            val attempts = buildList {
+                add(
+                    LoadAttemptProfile(
+                        label = if (tightRam) "RAM-compressed" else "Preferred",
+                        nCtx = optimizedCtx,
+                        nBatch = optimizedBatch,
+                        nThreads = baseThreads,
+                        isFallback = tightRam
+                    )
+                )
+                if (config.autoCompressOnLoad) {
+                    val midCtx = optimizedCtx.coerceAtMost(1024)
+                    val midBatch = optimizedBatch.coerceAtMost(128).coerceAtMost(midCtx)
+                    if (midCtx < optimizedCtx || midBatch < optimizedBatch) {
+                        add(
+                            LoadAttemptProfile(
+                                label = "Compressed retry",
+                                nCtx = midCtx,
+                                nBatch = midBatch,
+                                nThreads = baseThreads.coerceAtMost(4),
+                                isFallback = true
+                            )
+                        )
+                    }
+                    if (midCtx > 512 || midBatch > 64) {
+                        add(
+                            LoadAttemptProfile(
+                                label = "Ultra-safe universal",
+                                nCtx = 512,
+                                nBatch = 64,
+                                nThreads = baseThreads.coerceAtMost(3),
+                                isFallback = true
+                            )
+                        )
+                    }
                 }
-            } catch (e: Throwable) {
-                runCatching { pfd.close() }
-                val msg = "Failed to start llama.cpp engine: ${e.message}"
-                lastErrorRef.set(msg)
-                Log.e(TAG, msg, e)
-                return@withLock Result.failure(IllegalStateException(msg, e))
             }
 
-            val ctxId = (result?.get("contextId") as? Number)?.toInt()
-            if (ctxId == null) {
-                runCatching { pfd.close() }
-                val msg = "Engine did not return a valid contextId. Check GGUF compatibility and free RAM."
-                lastErrorRef.set(msg)
-                return@withLock Result.failure(IllegalStateException(msg))
+            val kvTypeName = when (config.kvCacheType) {
+                KvCacheType.F16 -> "f16"
+                KvCacheType.Q8_0 -> "q8_0"
+                KvCacheType.Q4_0 -> "q4_0"
             }
 
-            modelPfd = pfd
-            activeContextId.set(ctxId)
-            contextSizeRef.set(safeCtx)
+            var lastFailure: Throwable? = null
+            var loadedCtxId: Int? = null
+            var loadedPfd: ParcelFileDescriptor? = null
+            var winningAttempt: LoadAttemptProfile? = null
+
+            for (attempt in attempts) {
+                if (attempt.isFallback) {
+                    System.gc()
+                }
+                val pfd = try {
+                    ParcelFileDescriptor.open(modelFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                } catch (e: Throwable) {
+                    lastFailure = e
+                    continue
+                }
+
+                // Exact llama.cpp keys + KV cache quantization keys (safe if runtime ignores extra keys)
+                val params = mapOf<String, Any>(
+                    "model" to Uri.fromFile(modelFile).toString(),
+                    "model_fd" to pfd.fd,
+                    "embedding" to false,
+                    "n_ctx" to attempt.nCtx,
+                    "n_batch" to attempt.nBatch,
+                    "n_threads" to attempt.nThreads,
+                    "n_gpu_layers" to 0,
+                    "use_mlock" to false,
+                    "use_mmap" to true,
+                    "vocab_only" to false,
+                    "cache_type_k" to kvTypeName,
+                    "cache_type_v" to kvTypeName,
+                    "flash_attn" to config.flashAttention
+                )
+
+                val result = try {
+                    engine.startEngine(params) { piece ->
+                        activeTokenListener?.invoke(piece)
+                    }
+                } catch (e: Throwable) {
+                    runCatching { pfd.close() }
+                    lastFailure = e
+                    Log.w(TAG, "Load attempt '${attempt.label}' failed (ctx=${attempt.nCtx}, batch=${attempt.nBatch}): ${e.message}")
+                    continue
+                }
+
+                val ctxId = (result?.get("contextId") as? Number)?.toInt()
+                if (ctxId == null) {
+                    runCatching { pfd.close() }
+                    lastFailure = IllegalStateException("Engine returned null contextId")
+                    Log.w(TAG, "Load attempt '${attempt.label}' returned null contextId")
+                    continue
+                }
+
+                loadedCtxId = ctxId
+                loadedPfd = pfd
+                winningAttempt = attempt
+                break
+            }
+
+            if (loadedCtxId == null || loadedPfd == null || winningAttempt == null) {
+                val msg = "Failed to load model after ${attempts.size} attempt(s): ${lastFailure?.message ?: "Check GGUF compatibility and free RAM."}"
+                lastErrorRef.set(msg)
+                Log.e(TAG, msg, lastFailure)
+                return@withLock Result.failure(IllegalStateException(msg, lastFailure))
+            }
+
+            modelPfd = loadedPfd
+            activeContextId.set(loadedCtxId)
+            contextSizeRef.set(winningAttempt.nCtx)
             contextUsedRef.set(0)
             lastSpeedBits.set(0.0)
 
             val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
-            val label = if (abi.contains("x86_64")) {
-                "x86_64 CPU · mmap"
+            val archPrefix = if (abi.contains("x86_64")) "x86_64 CPU" else "ARM64 CPU"
+            val label = "$archPrefix · mmap · ${config.kvCacheType.label} KV"
+            val note = if (winningAttempt.isFallback) {
+                "${winningAttempt.label}: ctx=${winningAttempt.nCtx}, batch=${winningAttempt.nBatch}, threads=${winningAttempt.nThreads}"
             } else {
-                "ARM64 CPU · mmap"
+                null
             }
             backendInfoRef.set(label)
-            Log.i(TAG, "Model loaded via precompiled AAR (ctxId=$ctxId, n_ctx=$safeCtx, n_batch=$safeBatch, threads=$safeThreads)")
-            Result.success(label)
+            Log.i(
+                TAG,
+                "Loaded model via ${winningAttempt.label} (ctxId=$loadedCtxId, n_ctx=${winningAttempt.nCtx}, n_batch=${winningAttempt.nBatch}, threads=${winningAttempt.nThreads}, kv=$kvTypeName)"
+            )
+            Result.success(
+                ModelLoadResult(
+                    backendLabel = label,
+                    appliedContextSize = winningAttempt.nCtx,
+                    appliedBatchSize = winningAttempt.nBatch,
+                    appliedKvCacheType = config.kvCacheType,
+                    usedCompressionFallback = winningAttempt.isFallback,
+                    compressionNote = note
+                )
+            )
         }
     }
 

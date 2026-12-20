@@ -70,10 +70,12 @@ import com.example.data.local.ModelEntity
 import com.example.data.model.CapabilitySupport
 import com.example.data.model.EngineConfig
 import com.example.data.model.ImportProgress
+import com.example.data.model.KvCacheType
 import com.example.data.model.ModelCapabilities
 import com.example.data.model.RamTelemetry
 import com.example.data.model.StorageSummary
 import com.example.ui.EngineStatus
+import com.example.ui.components.KvCacheLoadBar
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralCritical
 import com.example.ui.theme.HairlineBorder
@@ -101,6 +103,8 @@ fun ModelManagerScreen(
     onCancelImport: () -> Unit,
     onLoadModel: (ModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
+    onKvCacheTypeChange: (KvCacheType) -> Unit,
+    onAutoCompressChange: (Boolean) -> Unit,
     onRerunCapabilityProbe: () -> Unit,
     onDeleteModel: (ModelEntity) -> Unit,
     onBack: () -> Unit,
@@ -175,6 +179,17 @@ fun ModelManagerScreen(
 
                 item {
                     StorageSummaryCard(storageSummary = storageSummary, modelCount = models.size)
+                }
+
+                item {
+                    KvCacheLoadBar(
+                        selectedKvCache = engineConfig.kvCacheType,
+                        autoCompressEnabled = engineConfig.autoCompressOnLoad,
+                        contextSize = engineConfig.contextSize,
+                        onKvCacheChange = onKvCacheTypeChange,
+                        onAutoCompressChange = onAutoCompressChange,
+                        compact = false
+                    )
                 }
 
                 item {
